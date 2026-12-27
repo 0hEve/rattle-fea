@@ -1,0 +1,117 @@
+# Rattle FEA desktop
+
+Run the native workbench from the repository root with a stable Rust toolchain.
+Development checks used Rust and Cargo 1.100.0, eframe and egui 0.33.3, and Gmsh
+5.0.0 for CAD. The window uses the Glow renderer and a 24-bit depth buffer.
+
+```sh
+cargo run --locked -p rattle-desktop
+cargo run --locked -p rattle-desktop -- examples/bar.json
+cargo run --locked -p rattle-desktop -- examples/plate.json
+```
+
+With no argument, the app meshes and solves a 120 × 24 × 16 mm steel
+cantilever. The minimum X face is fixed. A total of 500 N acts downward at the
+other end. Choose **Rattle FEA → Cantilever example** to restore it.
+
+A study path opens the same [study JSON](cli.md#set-up-a-study) used by the
+CLI. It meshes the model and leaves the setup open for review. Check the
+supports and loads, then choose **Solve**. The [drilled plate](../examples/plate.json)
+and other STEP or STL studies need [Gmsh](install-gmsh.md). Blocks work
+without it.
+
+## Build a study
+
+1. Choose **New block** for a blank study, or **Import** for a single STEP,
+   STP or closed STL solid. STEP carries its units. For STL, select the source
+   unit or enter the number of mm per source unit. For inches, use 25.4.
+   Inspect the resulting bounds and volume under the geometry in **Model**.
+2. Select **Material**. Choose a [preset](materials.md) or edit the name,
+   Young’s modulus in MPa, Poisson’s ratio, density in kg/m³ and optional
+   reference yield strength. Changes apply to this study only.
+3. Choose **Mesh**. Enter target spacing in mm or specify the three cell counts
+   for a block. Explicit cell counts override spacing. CAD settings include
+   minimum size, samples per full turn, optimization and the STL feature angle.
+   The node limit cannot exceed 1,000,000. Select **Apply and mesh** to commit
+   a change or **Revert** to keep the current mesh.
+4. Click a surface or choose **Faces** and filter by ID. Inspect its area in
+   mm², center, bounds and area-weighted mean outward normal. On curved
+   faces the mean normal can be short or zero. **Copy face ID** copies the
+   identifier used by the CLI and agents.
+5. Choose **Support** to restrain all translations or only selected global
+   axes. **Force** distributes a total vector in N by area across the face.
+   Positive **Pressure** acts inward in MPa. **Gravity** applies an
+   acceleration in m/s² to the whole body. Choose **Add**. Click an existing
+   item in **Model** to edit, retarget or delete it.
+6. Select the study name to adjust the relative tolerance and iteration
+   limit. **Solve** runs in the background. **Diagnostics** lists errors and
+   warnings from meshing and solving.
+
+The model uses mm, N and MPa. Vectors are in X, Y, Z order. Node and
+element IDs start at zero. Store the complete face ID in a study, for example
+`x-` or `step:6`. A face ID is separate from its position in the face list.
+
+## Inspect the solution
+
+Drag to orbit. Shift-drag or use the middle or secondary button to pan.
+Scroll or pinch to zoom. The viewport includes a view cube and **Fit**.
+Use the field menu for the solid, von Mises stress, displacement magnitude,
+signed displacement components, or XX, YY, ZZ, XY, YZ and ZX stresses.
+The display switches toggle mesh edges, the undeformed outline and load and
+support markers.
+
+**Auto** scales peak motion to 6% of the longest axis-aligned span. Enter
+`1` for true deformation or `0` for the undeformed mesh. The visual scale
+does not change numerical values or exports. A surface click reports the
+picked node’s reference coordinates, displacement and reaction, plus the
+incident tetrahedron’s raw stress components in MPa.
+
+The graph shows relative residual on a logarithmic scale by iteration.
+The dashed line is the requested tolerance. Hover for a sample. Long solves
+keep a bounded set of samples, including the first and most recent. Elapsed
+solve time, the final residual, forces by axis and strain energy appear in
+**Results**. Check force balance and [mesh convergence](convergence.md) before
+interpreting a stress peak. The model assumes small displacement and linear
+elasticity.
+
+## Save, transfer and export
+
+Use the folder and disk icons or the **Rattle FEA** menu. On macOS use
+Command, and on Windows or Linux use Ctrl, with N for new, O for open,
+S for save, Shift+S for save as and Enter for solve. Escape clears a pick
+or cancels an open assignment editor.
+
+Study JSON stores the engineering inputs. Meshes, plots, camera position and
+result arrays are regenerated locally. CAD files stay separate. Paths below
+the study directory are saved relative to it. Other files retain their absolute
+paths. Hover over the short file label in the inspector to see the full path.
+Keep the JSON and its referenced geometry together when handing it to an
+agent. Open the saved file again to load changes made by another program.
+
+Editing a material, solver setting, support or load invalidates the solution.
+After a successful remesh, picks and results are cleared. Block face names
+remain stable. For imported geometry, a reused tag may describe a different
+surface. The app asks before removing face assignments on remesh and keeps
+body gravity. Failed or cancelled remeshing leaves the previous mesh intact.
+
+**Cancel** signals the solver and prevents pending results from being
+installed. A mesher call already in progress can finish before cancellation
+is acknowledged. Exports are staged beside the chosen destination. An
+interrupted export leaves the previous file intact.
+
+**Export** writes [node CSV, element CSV or ParaView VTU](cli.md#read-and-export-a-solution)
+from the current solution. The CSV files contain the full nodal and elemental
+fields. VTU includes the undeformed volume mesh, displacement vectors, reactions
+and stress tensors.
+
+## Check the workflows
+
+```sh
+cargo test --locked -p rattle-desktop
+cargo test --locked -p rattle-desktop import_solve_and_confirm_cad_remesh -- --ignored
+```
+
+The second command requires Gmsh. It opens STEP and binary STL bars, checks
+the explicit STL scale choice, solves the axial load case and checks the
+remesh confirmation. Tests drive egui with synthetic input. Run the native
+app to inspect GPU rendering and platform file dialogs.

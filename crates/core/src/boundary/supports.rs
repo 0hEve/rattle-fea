@@ -39,17 +39,48 @@ impl Components {
 
     pub fn check(mut self, nodes: &[V3], fixed: &[[bool; 3]]) -> Result<()> {
         let mut components = HashMap::<usize, RigidModes>::new();
-        for (i, &lock) in fixed.iter().enumerate() {
-            if lock != [false; 3] {
-                let modes = components.entry(self.root(i)).or_default();
-                if modes.rank() < 6 {
-                    modes.restrain(nodes[i], lock);
+        let restrained = fixed
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, lock)| lock != [false; 3]);
+        for (i, lock) in restrained.clone() {
+            let modes = components.entry(self.root(i)).or_default();
+            for (anchor, locked) in modes.anchors.iter_mut().zip(lock) {
+                if locked {
+                    anchor.get_or_insert(nodes[i]);
                 }
+            }
+        }
+
+        // Measure the whole solid relative to one of its nodes. Neither a
+        // world-space offset nor the size of another solid sets its tolerance.
+        for (i, &point) in nodes.iter().enumerate() {
+            ensure!(self.0[i] != -1, "node {i} belongs to no tetrahedron");
+            let root = self.root(i);
+            if let Some(modes) = components.get_mut(&root) {
+                for d in difference(point, nodes[root]) {
+                    modes.scale = modes.scale.max(d.abs());
+                }
+            }
+        }
+
+        // Pivot on the longest remaining lever first. Normalizing a short,
+        // noisy lever too early can amplify its error in later projections.
+        // Rescan the masks rather than storing a row per restrained axis.
+        for pivot in 0..3 {
+            for (i, lock) in restrained.clone() {
+                let modes = components.get_mut(&self.root(i)).unwrap();
+                if modes.rotation_rank == pivot {
+                    modes.consider(nodes[i], lock);
+                }
+            }
+            for modes in components.values_mut() {
+                modes.finish_pivot(pivot);
             }
         }
         for (i, &parent) in self.0.iter().enumerate() {
             if parent < 0 {
-                ensure!(parent != -1, "node {i} belongs to no tetrahedron");
                 let rank = components.get(&i).map_or(0, RigidModes::rank);
                 ensure!(
                     rank == 6,
@@ -69,6 +100,7 @@ impl Components {
 #[derive(Default)]
 struct RigidModes {
     anchors: [Option<V3>; 3],
+    scale: f64,
     rotations: [V3; 3],
     rotation_rank: usize,
 }
@@ -78,27 +110,31 @@ impl RigidModes {
         self.anchors.iter().flatten().count() + self.rotation_rank
     }
 
-    fn restrain(&mut self, point: V3, lock: [bool; 3]) {
+    // The next basis slot holds the largest residual seen in this pass.
+    // Its length is relative to the component size, even for a tiny input row.
+    fn finish_pivot(&mut self, pivot: usize) {
+        const RELATIVE_TOLERANCE: f64 = 1.0e-10;
+        let row = &mut self.rotations[pivot];
+        let length = dot(*row, *row).sqrt();
+        if length > RELATIVE_TOLERANCE {
+            *row = row.map(|x| x / length);
+            self.rotation_rank += 1;
+        }
+    }
+
+    fn consider(&mut self, point: V3, lock: [bool; 3]) {
         for (axis, locked) in lock.into_iter().enumerate() {
             if !locked {
                 continue;
             }
-            let Some(anchor) = self.anchors[axis] else {
-                self.anchors[axis] = Some(point);
-                continue;
-            };
-            if self.rotation_rank == 3 {
-                continue;
-            }
-            let [x, y, z] = difference(point, anchor);
+            let anchor = self.anchors[axis].unwrap();
+            let [x, y, z] = difference(point, anchor).map(|d| d / self.scale);
             let mut row = match axis {
                 0 => [0., z, -y],
                 1 => [-z, 0., x],
                 _ => [y, -x, 0.],
             };
-            // Reorthogonalized Gram-Schmidt. Compare lengths relatively so a
-            // change in model scale cannot turn a redundant lock into a pivot.
-            let initial = dot(row, row);
+            // Reorthogonalized Gram-Schmidt on dimensionless rotation rows.
             for _ in 0..2 {
                 for &basis in &self.rotations[..self.rotation_rank] {
                     let projection = dot(row, basis);
@@ -107,12 +143,9 @@ impl RigidModes {
                     }
                 }
             }
-            let residual = dot(row, row);
-            const RELATIVE_TOLERANCE: f64 = 1.0e-10;
-            if residual > initial * RELATIVE_TOLERANCE * RELATIVE_TOLERANCE {
-                let length = residual.sqrt();
-                self.rotations[self.rotation_rank] = row.map(|x| x / length);
-                self.rotation_rank += 1;
+            let best = &mut self.rotations[self.rotation_rank];
+            if dot(row, row) > dot(*best, *best) {
+                *best = row;
             }
         }
     }
