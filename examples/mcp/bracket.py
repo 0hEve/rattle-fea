@@ -63,6 +63,12 @@ async def analyze(client: Client) -> dict:
     if math.dist(reaction["resultant_n"], [0, -1000, 0]) > 1e-3:
         raise ValueError(f"Check force equilibrium: {reaction}")
 
+    thrust = await call("probe", **job, field="uy_mm", face=ring, include_means=True)
+    # This uniform +Y thrust is the only load, so twice the strain energy is F times mean uy.
+    uy = 2 * summary["strain_energy_n_mm"] / setup["loads"][0]["total_n"][1]
+    if not math.isclose(thrust["mean_displacement_mm"][1], uy, rel_tol=1e-10):
+        raise ValueError(f"Check ring motion against {uy} mm from load work.")
+
     cut = await call("section", **job, axis="z", at_mm=32)
     peak = await call("results", **job, table="elements", ids=[cut["max"]["element_id"]])
     await call("write", **ref, format="study_json", path="loaded.json")
@@ -70,6 +76,9 @@ async def analyze(client: Client) -> dict:
     return {
         "fixed_faces": [left, right],
         "loaded_face": ring,
+        "ring_area_mm2": thrust["area_mm2"],
+        "ring_mean_displacement_mm": thrust["mean_displacement_mm"],
+        "ring_mean_von_mises_mpa": thrust["mean_von_mises_mpa"],
         "support_n": reaction["resultant_n"],
         "max_displacement_mm": summary["max_displacement_mm"],
         "max_von_mises_mpa": summary["max_von_mises_mpa"],
