@@ -165,6 +165,13 @@ These checks use node IDs. They do not merge coincident nodes, search for
 intersections between unrelated faces or detect every gap or overlap in a
 mesh. Check geometry and mesh quality before preparing a deck.
 
+The [standalone solver](../crates/core/src/serial.rt) checks the final
+relative residual with the original element forces, in input order. For
+repeated applications it can [assemble one block per mesh edge](../crates/core/src/serial_edges.rt).
+The matrix-free solver handles small systems and meshes that would exceed
+the 128 MiB budget for extra sparse arrays. See the [standalone benchmark](rattle-toolchain.md#compare-standalone-solvers)
+to time two Rattle builds on the same prepared decks.
+
 ## Reproduce the axial benchmark
 
 Run the small example first. The large case is a regular block with exactly

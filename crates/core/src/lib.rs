@@ -257,6 +257,15 @@ pub mod pcg;
 pub mod section;
 #[path = "serial.rt"]
 pub mod serial;
+// Share the small kernels with the standalone crate. Its coarse basis
+// uses tetrahedral interpolation, so the trilinear weights are unused here.
+#[path = "sparse/blocks.rt"]
+mod serial_blocks;
+#[path = "serial_edges.rt"]
+mod serial_edges;
+#[allow(dead_code)]
+#[path = "sparse/transfer.rt"]
+mod serial_transfer;
 pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};

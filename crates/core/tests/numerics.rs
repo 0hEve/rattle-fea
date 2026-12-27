@@ -468,6 +468,89 @@ fn irregular_patch_solves_two_interior_nodes_from_prescribed_boundary_motion() {
 }
 
 #[test]
+fn serial_solves_an_irregular_patch_with_componentwise_prescribed_motion() {
+    use rattle_core::{build_mesh, Geometry, MeshSettings};
+
+    // Large enough to use both the edge factor and the coarse correction.
+    // The translations are prescribed only on the locked axes. The free
+    // motion must include Poisson contraction and the same translation.
+    let size = [18., 5., 5.];
+    let mut mesh = build_mesh(
+        &Geometry::Block { size_mm: size },
+        &MeshSettings {
+            divisions: Some([18, 5, 5]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (i, p) in mesh.nodes.iter_mut().enumerate() {
+        if (0..3).all(|a| p[a] > 0. && p[a] < size[a]) {
+            p[0] += 0.15 * (i as f64).sin();
+            p[2] += 0.11 * (i as f64).cos();
+        }
+    }
+    let fixed: Vec<_> = mesh
+        .nodes
+        .iter()
+        .map(|&[x, y, z]| [x == 0. || x == size[0], y == 0., z == 0.])
+        .collect();
+    let mut forces = vec![[0.; 3]; mesh.nodes.len()];
+    forces[0] = [7., -4., 3.];
+    let problem = serial::Problem {
+        nodes: &mesh.nodes,
+        tets: &mesh.tets,
+        fixed: &fixed,
+        forces: &forces,
+        young_mpa: 1000.,
+        poisson: 0.25,
+    };
+    let field = |[x, y, z]: V3| [0.003 + x / 1000., -0.002 - y / 4000., 0.001 - z / 4000.];
+    let mut u: Vec<V3> = mesh
+        .nodes
+        .iter()
+        .zip(&fixed)
+        .map(|(&p, mask)| std::array::from_fn(|a| if mask[a] { field(p)[a] } else { f64::NAN }))
+        .collect();
+    let mut reactions = vec![[0.; 3]; u.len()];
+    let mut stresses = vec![[0.; 6]; mesh.tets.len()];
+    let (steps, relative, status) = problem
+        .solve(&mut u, &mut reactions, &mut stresses, 1e-12, 300)
+        .unwrap();
+    assert_eq!(status, 0);
+    assert!(steps > 0 && steps <= 300 && relative <= 1e-12);
+    for (i, &p) in mesh.nodes.iter().enumerate() {
+        near_array(u[i], field(p), 1e-12);
+        for a in 0..3 {
+            if fixed[i][a] {
+                assert_eq!(u[i][a], field(p)[a]);
+            } else {
+                assert_eq!(reactions[i][a], 0.);
+            }
+        }
+    }
+    for &s in &stresses {
+        near_array(s, [1., 0., 0., 0., 0., 0.], 1e-9);
+    }
+    check_balance(&mesh.nodes, &forces, &reactions);
+
+    // A prescribed translation leaves a zero reduced load. Recover the
+    // supported forces without taking an iteration.
+    let locked = vec![[true; 3]; u.len()];
+    let prescribed = serial::Problem {
+        fixed: &locked,
+        ..problem
+    };
+    u.fill([1.; 3]);
+    stresses.fill([f64::NAN; 6]);
+    let result = prescribed
+        .solve(&mut u, &mut reactions, &mut stresses, 1e-12, 300)
+        .unwrap();
+    assert_eq!(result, (0, 0., 0));
+    assert_eq!(reactions[0], [-7., 4., -3.]);
+    assert!(stresses.iter().all(|s| *s == [0.; 6]));
+}
+
+#[test]
 fn axial_bar_recovers_poisson_contraction_load_scaling_and_support_loads() {
     let nodes = cube([100., 10., 10.]);
     let tets = [
