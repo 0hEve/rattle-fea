@@ -3,7 +3,7 @@
 use crate::{kernel, pcg::Refinement, Cancel, Material, Mesh, System, V3};
 use anyhow::{ensure, Result};
 use rayon::prelude::*;
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Arc};
 
 #[path = "sparse/blocks.rt"]
 mod blocks;
@@ -29,6 +29,15 @@ pub fn build<'a>(
     fixed: &'a [[bool; 3]],
     cancel: &Cancel,
 ) -> Result<Box<dyn System + 'a>> {
+    Ok(assemble(mesh, material, fixed, cancel)?.bind(fixed))
+}
+
+pub(crate) fn assemble(
+    mesh: &Mesh,
+    material: &Material,
+    fixed: &[[bool; 3]],
+    cancel: &Cancel,
+) -> Result<Arc<Matrix>> {
     check_cancel(cancel)?;
     let n = mesh.nodes.len();
     ensure!(n > 0 && !mesh.tets.is_empty(), "empty tetrahedral mesh");
@@ -64,9 +73,8 @@ pub fn build<'a>(
     };
     let supports = (0..n).filter(|&i| fixed[i] != [false; 3]).collect();
     check_cancel(cancel)?;
-    Ok(Box::new(Sparse {
+    Ok(Arc::new(Matrix {
         rows,
-        fixed,
         supports,
         factor,
         coarse,
@@ -228,17 +236,49 @@ impl Rows {
     }
 }
 
-struct Sparse<'a> {
+// The matrix and both factors own all their storage. Only the short-lived
+// System view borrows the prescribed components from this solve's boundary.
+pub(crate) struct Matrix {
     rows: Vec<Rows>,
-    fixed: &'a [[bool; 3]],
     supports: Vec<usize>,
     factor: factor::Factor,
     coarse: Option<coarse::Coarse>,
 }
 
+fn bytes<T>(v: &Vec<T>) -> usize {
+    v.capacity() * size_of::<T>()
+}
+
+impl Matrix {
+    pub(crate) fn bind(self: Arc<Self>, fixed: &[[bool; 3]]) -> Box<dyn System + '_> {
+        Box::new(Sparse {
+            matrix: self,
+            fixed,
+        })
+    }
+
+    pub(crate) fn storage_bytes(&self) -> usize {
+        size_of::<Self>()
+            + bytes(&self.rows)
+            + self
+                .rows
+                .iter()
+                .map(|r| bytes(&r.start) + bytes(&r.columns) + bytes(&r.blocks))
+                .sum::<usize>()
+            + bytes(&self.supports)
+            + self.factor.heap_bytes()
+            + self.coarse.as_ref().map_or(0, coarse::Coarse::heap_bytes)
+    }
+}
+
+struct Sparse<'a> {
+    matrix: Arc<Matrix>,
+    fixed: &'a [[bool; 3]],
+}
+
 impl Sparse<'_> {
     fn project(&self, x: &mut [V3]) {
-        for &i in &self.supports {
+        for &i in &self.matrix.supports {
             for a in 0..3 {
                 if self.fixed[i][a] {
                     x[i][a] = 0.;
@@ -255,6 +295,7 @@ impl System for Sparse<'_> {
         let mut projected;
         let x = if constrained
             && self
+                .matrix
                 .supports
                 .iter()
                 .any(|&i| (0..3).any(|a| self.fixed[i][a] && x[i][a] != 0.))
@@ -265,13 +306,13 @@ impl System for Sparse<'_> {
         } else {
             x
         };
-        if self.rows.len() < 5 {
+        if self.matrix.rows.len() < 5 {
             for (i, out) in y.chunks_mut(ROWS).enumerate() {
-                self.rows[i].apply(x, i * ROWS, out);
+                self.matrix.rows[i].apply(x, i * ROWS, out);
             }
         } else {
             y.par_chunks_mut(ROWS).enumerate().for_each(|(i, out)| {
-                self.rows[i].apply(x, i * ROWS, out);
+                self.matrix.rows[i].apply(x, i * ROWS, out);
             });
         }
         if constrained {
@@ -280,16 +321,19 @@ impl System for Sparse<'_> {
     }
 
     fn precondition(&self, r: &[V3], z: &mut [V3]) {
-        if let Some(coarse) = &self.coarse {
+        if let Some(coarse) = &self.matrix.coarse {
             // Both terms act on the same residual. The second is positive
             // semidefinite because restriction is the transpose of interpolation.
-            let (fine, correction) =
-                rayon::join(|| self.factor.solve(r), || coarse.solve(r, self.fixed));
-            self.factor
+            let (fine, correction) = rayon::join(
+                || self.matrix.factor.solve(r),
+                || coarse.solve(r, self.fixed),
+            );
+            self.matrix
+                .factor
                 .scatter(&fine, z, |i, value| coarse.add(i, &correction, value));
         } else {
-            let fine = self.factor.solve(r);
-            self.factor.scatter(&fine, z, |_, _| {});
+            let fine = self.matrix.factor.solve(r);
+            self.matrix.factor.scatter(&fine, z, |_, _| {});
         }
         self.project(z);
     }
@@ -300,17 +344,17 @@ impl System for Sparse<'_> {
             if i % ROWS == 0 && cancel.load(Ordering::Relaxed) {
                 return Refinement::Cancelled;
             }
-            let (cols, blocks) = self.rows[i / ROWS].row(i % ROWS);
+            let (cols, blocks) = self.matrix.rows[i / ROWS].row(i % ROWS);
             blocks::refine_row(i, cols, blocks, self.fixed, x, r);
         }
         Refinement::Candidate
     }
 
     fn name(&self) -> &'static str {
-        if self.coarse.is_some() {
+        if self.matrix.coarse.is_some() {
             "Tet4 sparse two-level PCG"
         } else {
-            self.factor.name
+            self.matrix.factor.name
         }
     }
 }

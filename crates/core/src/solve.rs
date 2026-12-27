@@ -3,8 +3,11 @@
 use crate::*;
 use anyhow::{bail, ensure, Result};
 use rayon::prelude::*;
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Arc};
 use std::time::Instant;
+
+mod retained;
+pub use retained::PreparedOperator;
 
 struct Driver<'a> {
     system: &'a dyn System,
@@ -99,16 +102,29 @@ pub fn solve(
 ) -> Result<Solution> {
     let start = Instant::now();
     check_cancel(cancel)?;
+    let boundary = prepare(mesh, study)?;
+    solve_validated(mesh, study, &boundary, cancel, progress, start, None)
+}
+
+fn solve_validated(
+    mesh: &Mesh,
+    study: &Study,
+    boundary: &Boundary,
+    cancel: &Cancel,
+    progress: &Progress<'_>,
+    start: Instant,
+    matrix: Option<Arc<sparse::Matrix>>,
+) -> Result<Solution> {
+    check_cancel(cancel)?;
     let opts = &study.solver;
     let Boundary {
         fixed,
         forces,
-        mut warnings,
-    } = prepare(mesh, study)?;
-    check_cancel(cancel)?;
-
+        warnings,
+    } = boundary;
+    let mut warnings = warnings.clone();
     let mut rhs = forces.clone();
-    for (f, mask) in rhs.iter_mut().zip(&fixed) {
+    for (f, mask) in rhs.iter_mut().zip(fixed) {
         for a in 0..3 {
             if mask[a] {
                 f[a] = 0.0;
@@ -116,10 +132,12 @@ pub fn solve(
         }
     }
     let rhs2 = parallel_dot(&rhs, &rhs);
-    let system = if mesh.grid.is_some() {
-        grid::build(mesh, &study.material, &fixed, cancel)?
+    let system = if let Some(matrix) = matrix {
+        matrix.bind(fixed)
+    } else if mesh.grid.is_some() {
+        grid::build(mesh, &study.material, fixed, cancel)?
     } else {
-        sparse::build(mesh, &study.material, &fixed, cancel)?
+        sparse::build(mesh, &study.material, fixed, cancel)?
     };
     check_cancel(cancel)?;
     let backend = system.name().to_owned();

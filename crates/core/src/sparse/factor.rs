@@ -25,6 +25,21 @@ pub(super) struct Factor {
 }
 
 impl Factor {
+    pub(super) fn heap_bytes(&self) -> usize {
+        use super::bytes;
+        fn children(part: &Partition) -> usize {
+            part.children.as_ref().map_or(0, |pair| {
+                size_of::<[Partition; 2]>() + children(&pair[0]) + children(&pair[1])
+            })
+        }
+        children(&self.tree)
+            + bytes(&self.order)
+            + bytes(&self.rank)
+            + bytes(&self.start)
+            + bytes(&self.lower)
+            + bytes(&self.inverse)
+    }
+
     pub fn new(
         mesh: &Mesh,
         rows: &[Rows],

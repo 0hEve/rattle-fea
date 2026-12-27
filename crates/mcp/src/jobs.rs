@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rattle_core::{self as core, Cancel, Solution};
+use rattle_core::{
+    self as core, boundary::PreparedBoundary, solve::PreparedOperator, Cancel, Solution,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -21,13 +23,18 @@ use crate::{
 const MAX_JOBS: usize = 16;
 const MAX_JOB_NODES: usize = 2 * core::MAX_NODES;
 const MAX_KEYS: usize = 256;
+const MAX_OPERATOR_BYTES: usize = 96 * 1024 * 1024;
 // Even full-width numbers fit well inside the 24 KiB row budget.
 pub const MAX_TRACE_SAMPLES: usize = 128;
+
+type OperatorSlot = Arc<Mutex<Option<PreparedOperator>>>;
 
 #[derive(Default)]
 pub struct Jobs {
     records: VecDeque<Arc<Job>>,
     keys: HashMap<String, Binding>,
+    // Only the most recently started worker may return its setup here.
+    operator: OperatorSlot,
 }
 
 struct Binding {
@@ -141,7 +148,7 @@ impl Jobs {
             {
                 self.records.pop_front();
             }
-            let job = Job::spawn(snapshot)?;
+            let job = Job::spawn(snapshot, self.operator.clone())?;
             self.records.push_back(job.clone());
             job
         };
@@ -158,6 +165,23 @@ impl Jobs {
         Ok(job)
     }
 
+    #[cfg(test)]
+    pub(super) fn operator_slot(&self) -> &OperatorSlot {
+        &self.operator
+    }
+
+    pub fn invalidate_operator(&mut self, id: &str, next: Option<&PreparedBoundary>) {
+        let Some(last) = self.records.back().filter(|job| job.snapshot.id == id) else {
+            return;
+        };
+        let source = last.snapshot.boundary.as_deref();
+        if !matches!((source, next), (Some(a), Some(b)) if a.same_operator(b)) {
+            // Detach even a still-running worker. A late success can return
+            // its old solution, but cannot repopulate the new slot.
+            self.operator = OperatorSlot::default();
+        }
+    }
+
     pub fn close(&mut self, id: &str) -> Result<()> {
         if let Some(active) = self
             .records
@@ -166,6 +190,7 @@ impl Jobs {
         {
             return Err(busy(active));
         }
+        self.invalidate_operator(id, None);
         self.records.retain(|job| job.snapshot.id != id);
         self.keys.retain(|_, binding| binding.study_id != id);
         Ok(())
@@ -262,7 +287,7 @@ impl Trace {
 }
 
 impl Job {
-    fn spawn(snapshot: Arc<Snapshot>) -> Result<Arc<Self>> {
+    fn spawn(snapshot: Arc<Snapshot>, operator: OperatorSlot) -> Result<Arc<Self>> {
         let job = Arc::new(Self {
             id: handle("job"),
             snapshot,
@@ -287,16 +312,24 @@ impl Job {
                         relative_residual,
                     );
                 };
+                let previous = operator.lock().unwrap().take();
                 let outcome = std::panic::catch_unwind(|| {
-                    core::solve(&input.model.mesh, &input.study, &worker.cancel, &progress)
+                    input.boundary.as_ref().unwrap().solve(
+                        previous,
+                        MAX_OPERATOR_BYTES,
+                        &worker.cancel,
+                        &progress,
+                    )
                 });
                 let elapsed = start.elapsed();
                 let mut state = worker.state.lock().unwrap();
                 state.phase = if worker.cancel.load(Ordering::Relaxed) {
+                    drop(outcome);
                     Phase::Cancelled
                 } else {
                     match outcome {
-                        Ok(Ok(solution)) => {
+                        Ok(Ok((solution, prepared))) => {
+                            *operator.lock().unwrap() = prepared;
                             let s = &solution.summary;
                             state
                                 .trace
@@ -309,6 +342,7 @@ impl Job {
                         }
                     }
                 };
+                drop(operator);
                 worker.complete.notify_all();
             })
             .map_err(|error| {
