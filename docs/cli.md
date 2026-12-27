@@ -46,9 +46,8 @@ For STEP or STL, replace `geometry` with `{"kind":"step","path":"cad/part.step"}
 or `{"kind":"stl","path":"cad/part.stl","scale_to_mm":1}`. Geometry paths
 resolve from the **study file’s directory**. Give a conversion factor for STL,
 such as 1 for mm or 25.4 for inches. Remove block-only `divisions`. CAD import
-requires Gmsh with OpenCASCADE support. The STEP and STL checks used Gmsh
-5.0.0. Set `RATTLE_GMSH` to its absolute executable path if needed.
-Block examples run without Gmsh.
+requires [Gmsh with OpenCASCADE and HXT](cad.md). Set `RATTLE_GMSH` to its
+absolute executable path if needed. Block examples run without Gmsh.
 
 1. Run `inspect` with empty `constraints` and `loads` to discover selectable faces.
    It returns mesh counts, quality, volume and a page of face IDs, areas,
@@ -62,6 +61,19 @@ Block examples run without Gmsh.
 3. Run `validate` to prepare the supports and loads without solving. Review
    `locked_dofs` (restrained displacement components), `loaded_nodes` and
    warnings. A successful preflight cannot guarantee solver convergence.
+
+The [STEP bar](../examples/bar-step.json) and [STL bar](../examples/bar-stl.json)
+use the same load and reference values as the small block below. Inspect
+the end faces before solving, especially when changing Gmsh versions.
+Each should have area 100 mm² and lie at X = 0 or X = 100 mm.
+The optional test checks the selections and the numerical results.
+It passed with Gmsh 4.15.2 and 5.0.0 on Apple Silicon.
+
+```sh
+./target/release/rattle inspect examples/bar-step.json
+./target/release/rattle inspect examples/bar-stl.json
+cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
+```
 
 ## Read and export a solution
 

@@ -246,7 +246,7 @@ fn check_axial_solution(result: &Value, force: f64) {
     assert!(summary["relative_residual"].as_f64().unwrap() <= tolerance);
     assert!((summary["max_displacement_mm"].as_f64().unwrap() - 0.005).abs() < 5e-9);
     assert!((summary["max_displacement_vector_mm"][0].as_f64().unwrap() - 0.005).abs() < 5e-9);
-    assert_eq!(summary["max_displacement_position_mm"][0], 100.);
+    assert!((summary["max_displacement_position_mm"][0].as_f64().unwrap() - 100.).abs() < 1e-8);
     assert!((summary["max_von_mises_mpa"].as_f64().unwrap() - 10.).abs() < 1e-5);
     let stress = &summary["stress_at_max_von_mises_mpa"];
     assert!((stress["xx"].as_f64().unwrap() - 10.).abs() < 1e-5);
@@ -258,6 +258,32 @@ fn check_axial_solution(result: &Value, force: f64) {
         result["solve_wall_seconds"].as_f64().unwrap()
             >= summary["solve_seconds"].as_f64().unwrap()
     );
+}
+
+#[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT"]
+fn cad_bars_resolve_relative_paths_and_select_the_two_end_faces() {
+    let dir = tempfile::tempdir().unwrap();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["bar-step.json", "bar-stl.json"] {
+        let path = examples.join(name);
+        let path = path.to_str().unwrap();
+        let study: Study = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let Load::Force { face, .. } = &study.loads[0] else {
+            panic!()
+        };
+        let page = success(&run(dir.path(), &["inspect", path]));
+        let faces = page["faces"].as_array().unwrap();
+        for (id, x) in [(&study.constraints[0].face, 0.), (face, 100.)] {
+            let end = faces.iter().find(|f| f["id"] == *id).unwrap();
+            for bound in ["min_mm", "max_mm"] {
+                assert!((end[bound][0].as_f64().unwrap() - x).abs() < 1e-8);
+            }
+            assert!((end["area_mm2"].as_f64().unwrap() - 100.).abs() < 1e-8);
+        }
+        let result = success(&run(dir.path(), &["solve", path]));
+        check_axial_solution(&result, 1000.);
+    }
 }
 
 #[test]
