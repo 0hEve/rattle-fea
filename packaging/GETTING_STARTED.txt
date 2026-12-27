@@ -68,6 +68,19 @@ without changing any settings. For your own studies, replace examples with
 an existing folder containing only files the agent may read and write.
 Quote paths with spaces, such as "My Studies".
 
+Try this request with your connected agent and the bundled examples.
+
+    Solve bar.json. Check the reaction, displacement and stress against
+    the axial reference. Show the convergence trace and a displacement
+    view. Close the study when done.
+
+For a CAD example, install Gmsh first, then ask the agent to solve
+bracket/bracket.json. Have it find the ring at [-17, -15, 74] mm with
+faces, highlight it with view and use probe with include_means to report
+the area-weighted Y movement. Use section for a cut at Z = 32 mm.
+If the client cannot find those tools after an upgrade, save your work
+and reconnect the server to refresh its tool list.
+
 Current MCP setup, CLI instructions and examples
 https://github.com/0hEve/rattle-fea/blob/main/docs/mcp.md
 https://github.com/0hEve/rattle-fea/blob/main/docs/cli.md
