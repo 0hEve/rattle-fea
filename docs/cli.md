@@ -191,3 +191,6 @@ OS, Rust version, release profile, thread count, residual and peak memory.
 On macOS prefix the solve command with `/usr/bin/time -l`. On Linux with GNU
 time use `/usr/bin/time -v`. The block case measures the structured mesh path.
 Record separate results for imported parts.
+
+The [benchmark runner](performance.md) automates repeat measurements of the
+block, drilled plate and thrust bracket and reports the median for each stage.
