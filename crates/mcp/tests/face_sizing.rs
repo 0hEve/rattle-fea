@@ -102,6 +102,10 @@ fn plate_bore_sizing_round_trips_and_clears_on_stl_reclassification() {
             json!({"study_id":id,"expected_revision":3,
             "format":"study_json","path":"local.json"}),
         );
+        let saved: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("local.json")).unwrap()).unwrap();
+        assert_eq!(saved["face_checks"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["face_checks"][0]["id"], bore);
         let reopened = c.ok("study_open", json!({"study_path":"local.json"}));
         assert_eq!(reopened["mesh_settings"]["face_sizes"], sizes);
         c.ok(
@@ -115,6 +119,24 @@ fn plate_bore_sizing_round_trips_and_clears_on_stl_reclassification() {
         );
         if kind == "stl" {
             assert!(updated["mesh_settings"].get("face_sizes").is_none());
+            // Explicitly carrying the same ID across reclassification must
+            // not bypass a saved check. Recovery can drop just the local size.
+            let error = c.error(
+                "study_open",
+                json!({"study_path":"local.json","mesh":{"feature_angle_deg":5,"face_sizes":sizes}}),
+                "reselect_faces",
+            );
+            assert!(error["message"].as_str().unwrap().contains(bore));
+            assert!(error["hint"].as_str().unwrap().contains("mesh.face_sizes"));
+            let cleared = c.ok(
+                "study_open",
+                json!({"study_path":"local.json","mesh":{"feature_angle_deg":5,"face_sizes":[]}}),
+            );
+            assert!(cleared["mesh_settings"].get("face_sizes").is_none());
+            c.ok(
+                "study_close",
+                json!({"study_id":cleared["study_id"],"expected_revision":1}),
+            );
         } else {
             assert_eq!(updated["mesh_settings"]["face_sizes"], sizes);
         }

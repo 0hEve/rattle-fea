@@ -170,7 +170,7 @@ impl Document {
     fn check_assignments(&self) -> Result<()> {
         if let Some(mesh) = self.mesh() {
             if let Err(error) = self.study.verify_face_checks(mesh) {
-                bail!("{error} Delete affected entries in Model or use Remesh in the Mesh panel to clear all face assignments.");
+                bail!("{error} Delete affected entries in Model. For a local size, remove it in Mesh and remesh.");
             }
         }
         Ok(())
@@ -230,20 +230,30 @@ impl Document {
     fn install_mesh(&mut self, meshed: Meshed, next: OnMesh) -> Result<()> {
         let auto_solve = matches!(next, OnMesh::Solve);
         if let OnMesh::Remesh(geometry, settings) = next {
-            let block = matches!(geometry, Geometry::Block { .. });
-            let changed = geometry != self.study.geometry || settings != self.study.mesh;
-            self.study.face_checks.clear();
+            let mut candidate = self.study.clone();
+            candidate.geometry = geometry;
+            candidate.mesh = settings;
             // A Gmsh tag can be reused for a different surface, even for the same path.
-            if !block && self.has_face_assignments() {
-                self.study.constraints.clear();
-                self.study
+            if !matches!(candidate.geometry, Geometry::Block { .. }) {
+                candidate.constraints.clear();
+                candidate
                     .loads
                     .retain(|l| matches!(l, Load::Gravity { .. }));
-                self.dirty = true;
             }
+            // Sizes can survive a remesh. Validate retained IDs and any new
+            // picks from the displayed mesh before replacing the document.
+            if let Some(previous) = self.mesh() {
+                for size in &candidate.mesh.face_sizes {
+                    if !candidate.face_checks.iter().any(|c| c.id == size.face) {
+                        let index = previous.face_index(&size.face)?;
+                        candidate.face_checks.push((&previous.faces[index]).into());
+                    }
+                }
+            }
+            let changed = candidate != self.study;
+            candidate.capture_face_checks(&meshed.mesh)?;
             self.dirty |= changed;
-            self.study.geometry = geometry;
-            self.study.mesh = settings;
+            self.study = candidate;
         }
         self.selected = None;
         self.probe = None;
@@ -296,6 +306,61 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remeshing_checks_local_sizes_before_committing_and_allows_clear_then_reselect() {
+        let meshed = |swapped: bool| {
+            let block = Study::default();
+            let mut mesh = rattle_core::build_mesh(&block.geometry, &block.mesh).unwrap();
+            mesh.faces[if swapped { 3 } else { 2 }].id = "step:3".into();
+            let stats = rattle_core::mesh_stats(&mesh).unwrap();
+            Meshed {
+                mesh: Arc::new(mesh),
+                stats,
+            }
+        };
+        let geometry = Geometry::Step {
+            path: "part.step".into(),
+        };
+        let study = Study {
+            geometry: geometry.clone(),
+            ..Study::default()
+        };
+        let mut sized = study.mesh.clone();
+        sized.face_sizes.push(rattle_core::FaceSize {
+            face: "step:3".into(),
+            size_mm: 1.,
+            distance_mm: 4.,
+        });
+        let remesh = || OnMesh::Remesh(geometry.clone(), sized.clone());
+        let mut doc = Document::new(study.clone(), "Part".into(), None, 0);
+        doc.install_mesh(meshed(false), OnMesh::Inspect).unwrap();
+        // Even a new pick came from the displayed mesh. A failed replacement
+        // must not delete existing loads or silently accept a reused tag.
+        assert!(doc.install_mesh(meshed(true), remesh()).is_err());
+        assert_eq!(doc.study, study);
+        assert!(!doc.dirty);
+        doc.install_mesh(meshed(false), remesh()).unwrap();
+        assert!(!doc.has_face_assignments());
+        assert_eq!(doc.study.face_checks.len(), 1);
+        let saved = doc.study.clone();
+
+        let mut reopened = Document::new(saved.clone(), "Part".into(), None, 0);
+        assert!(reopened
+            .install_mesh(meshed(true), OnMesh::Inspect)
+            .is_err());
+        assert!(reopened.mesh().is_some());
+        assert!(reopened.solve().is_err());
+        assert!(reopened.install_mesh(meshed(true), remesh()).is_err());
+        assert_eq!(reopened.study, saved);
+        reopened
+            .install_mesh(meshed(true), OnMesh::Remesh(geometry.clone(), study.mesh))
+            .unwrap();
+        assert!(reopened.study.face_checks.is_empty());
+        reopened.install_mesh(meshed(true), remesh()).unwrap();
+        assert_ne!(reopened.study.face_checks, saved.face_checks);
+        reopened.check_assignments().unwrap();
+    }
 
     #[test]
     fn remeshing_imports_discards_face_tags_but_keeps_gravity() {

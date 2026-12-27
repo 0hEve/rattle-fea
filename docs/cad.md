@@ -130,11 +130,13 @@ well-defined outward normals.
 ### Saved face checks
 
 The desktop and MCP save one `face_checks` entry for each distinct STEP or
-STL face used by a support, force or pressure. Each entry contains the face
-`id`, `area_mm2`, `center_mm`, `min_mm`, `max_mm` and mean outward `normal`.
-Gravity has no face. Blocks and studies without face assignments omit the
-array. Older studies still work by ID alone. Inspect those assignments before
-saving to establish the first set of checks.
+STL face used by a support, force, pressure or [local mesh size](local-sizing.md).
+A face used for both sizing and loading shares one check. Each entry contains
+the face `id`, `area_mm2`, `center_mm`, `min_mm`, `max_mm` and mean outward
+`normal`. Gravity has no face. Blocks and studies without any of these face
+selections omit the array. Older studies still work. Inspect selections without
+measurements, including local sizes in studies that only checked supports
+and loads. Saving adds the missing checks.
 
 On reopen and before solving, the core compares the measurements for each
 saved ID still in use. It allows up to 3% of the saved area, and 0.02 per
@@ -144,7 +146,10 @@ saved span along that axis, with a minimum tolerance of 0.000001 mm. This
 allows small changes in the triangles approximating a curve while keeping
 the position of a flat end face tightly constrained.
 
-A missing or changed face requires inspection and reselection. Different
+A missing or changed face requires inspection and reselection. Changing a
+local size or its recovery distance keeps the check for that ID. To reselect
+the same ID, remove all references to it, including its `mesh.face_sizes`
+entry, and remesh. Inspect the new face before selecting it again. Different
 surfaces can have similar measurements, and unassigned features can change
 without affecting these checks. Review the geometry after replacing a file.
 

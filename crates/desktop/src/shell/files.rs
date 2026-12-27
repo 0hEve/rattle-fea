@@ -99,9 +99,9 @@ impl Desktop {
         if let Some(data) = &self.doc.meshed {
             self.doc.study.capture_face_checks(&data.mesh)?;
         } else if !matches!(self.doc.study.geometry, Geometry::Block { .. })
-            && self.doc.has_face_assignments()
+            && (self.doc.has_face_assignments() || !self.doc.study.mesh.face_sizes.is_empty())
         {
-            bail!("Build the mesh before saving CAD face assignments.");
+            bail!("Build the mesh before saving CAD face assignments or local sizes.");
         }
         jobs::save_study(&self.doc.study, &path)
             .with_context(|| format!("Cannot save {}", path.display()))?;

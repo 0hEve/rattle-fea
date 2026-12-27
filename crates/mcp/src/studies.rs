@@ -84,7 +84,7 @@ impl Snapshot {
             Failure::new(
                 if checked { "reselect_faces" } else { "invalid_setup" },
                 format!("{error:#}"),
-                "Retry with empty constraints and loads and omit solve, wait_ms and request_key. Inspect faces, then use study_edit to reselect.",
+                "Retry with constraints, loads and mesh.face_sizes set to [] and omit solve, wait_ms and request_key. Inspect faces, then use study_edit to reselect.",
             )
         })?;
         let boundary = if study.constraints.is_empty() && study.loads.is_empty() {

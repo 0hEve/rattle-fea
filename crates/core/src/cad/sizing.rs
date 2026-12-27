@@ -108,7 +108,7 @@ For j In {{0:#localData()-1:3}}
   before = #localSurfaces();
   localSurfaces() -= {{tag}};
   If (#localSurfaces() == before)
-    Error("Unknown face {kind}:%.0f in face_sizes. Inspect the current faces.", tag);
+    Error("Unknown face {kind}:%.0f in face_sizes. Remove the local size and remesh to inspect current faces.", tag);
   EndIf
   box() = BoundingBox Surface{{tag}};
   dx = box(3)-box(0);

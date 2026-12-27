@@ -67,6 +67,8 @@ the face IDs returned by `inspect`.
 
 If a [saved face check](cad.md#saved-face-checks) fails, `validate`, `deck`
 and `solve` stop. Use `inspect` on the same JSON to find the current faces.
+If an unknown ID in `mesh.face_sizes` prevents meshing, remove that local
+size from a copy of the study before running `inspect`.
 After confirming each affected assignment, update its ID and replace the
 matching `face_checks` entry with the new face measurements from `inspect`,
 omitting `triangles`. The desktop or MCP can also save a fresh set of checks.

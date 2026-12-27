@@ -72,6 +72,12 @@ fn a_stale_size_can_be_removed_even_when_the_mesh_failed_to_load() {
         panic!("missing confirmation");
     };
     assert!(pending.face_sizes.is_empty());
+    ui.click("Cancel");
+    ui.click("Revert");
+    // Even a size with no loads or supports needs a mesh before save.
+    ui.app.doc.study.constraints.clear();
+    ui.app.doc.study.loads.clear();
+    assert!(ui.app.save(false).is_err());
 }
 
 #[test]
@@ -161,6 +167,8 @@ fn choose_refine_save_and_remove_plate_bore_sizes() {
         ui.app.save(false).unwrap();
         let saved = jobs::read_study(&path).unwrap();
         assert_eq!(saved.mesh.face_sizes[0].face, bore);
+        assert_eq!(saved.face_checks.len(), 1);
+        assert_eq!(saved.face_checks[0].id, bore);
         assert!(ui.app.doc.selected.is_none());
         ui.click(&format!("{bore} ·"));
         ui.click("Remove sizing");
@@ -168,6 +176,7 @@ fn choose_refine_save_and_remove_plate_bore_sizes() {
         ui.click("Apply and mesh");
         finish(&mut ui.app.doc).unwrap();
         assert!(ui.app.doc.study.mesh.face_sizes.is_empty());
+        assert!(ui.app.doc.study.face_checks.is_empty());
         assert!(ui.app.doc.dirty);
         assert_eq!(triangles(&ui.app.doc), coarse);
     }
