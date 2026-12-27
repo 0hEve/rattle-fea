@@ -46,6 +46,12 @@ directory. Use an absolute path when the desktop or MCP server runs elsewhere.
 * **STEP or STP** — Export exactly one closed solid. OpenCASCADE converts the
   declared length unit to mm before meshing. Separate sheets and assemblies with
   multiple solids are unsupported. Through holes and curved walls are supported.
+  The importer stops when a recognized 3D shape context has no assigned length
+  unit or has several. Re-export the solid with one length unit per context.
+  A `STEP scale uncertain` warning means the bounded check could not resolve
+  the metadata. Check the original CAD units and compare the imported bounds
+  in mm with a known dimension before solving. Even a single declared unit can
+  be wrong for the design.
 * **ASCII or binary STL** — Specify a positive `scale_to_mm` such as 1 for mm,
   25.4 for inches or 1000 for metres. Export one watertight, consistently wound
   shell without self-intersections. Vertices on both sides of each shared edge
@@ -121,10 +127,11 @@ The [original examples](../examples/cad) make useful inspection checks.
 ## Reproduce the checks
 
 With the repository root as the current directory and Gmsh configured, run the
-small native imports and malformed-input tests with the following command.
+small native imports and malformed-input tests with the following commands.
 
 ```sh
 cargo test --locked -p rattle-core --test cad -- --include-ignored
+cargo test --locked -p rattle-core --lib cad::units -- --include-ignored
 ```
 
 The optional dense bar test requests 0.19 mm spacing. Allow several GiB of
