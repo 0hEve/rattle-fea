@@ -72,11 +72,21 @@ impl Snapshot {
     fn prepare(
         id: String,
         revision: u64,
-        study: Study,
+        mut study: Study,
         model: Arc<Model>,
         args: &Value,
     ) -> Result<Self> {
         faces::check(&model.mesh, args)?;
+        // The immutable revision is also what write(study_json) serializes.
+        // Validate existing picks before recording new ones, including on open.
+        let checked = !study.face_checks.is_empty();
+        study.capture_face_checks(&model.mesh).map_err(|error| {
+            Failure::new(
+                if checked { "reselect_faces" } else { "invalid_setup" },
+                format!("{error:#}"),
+                "Retry with empty constraints and loads and omit solve, wait_ms and request_key. Inspect faces, then use study_edit to reselect.",
+            )
+        })?;
         let boundary = if study.constraints.is_empty() && study.loads.is_empty() {
             None // Geometry discovery before the user has selected any faces.
         } else {
@@ -304,12 +314,13 @@ impl Server {
             ));
         }
         let mut file = None;
-        let mut study = if let Some(path) = args["study_path"].as_str() {
+        let study = if let Some(path) = args["study_path"].as_str() {
             let path = self
                 .workspace
                 .resolve(Path::new(path), None)
                 .map_err(Failure::file)?;
-            let study = self.workspace.study(&path).map_err(Failure::file)?;
+            let mut study = self.workspace.study(&path).map_err(Failure::file)?;
+            study.discard_unused_face_checks();
             file = Some(path);
             study
         } else if let Some(geometry) = args.get("geometry") {
@@ -322,7 +333,7 @@ impl Server {
         } else {
             preset(args["preset"].as_str().unwrap_or("cantilever"))
         };
-        patch(&mut study, args)?;
+        let mut study = patch(study, args)?;
         let source = Source::capture(
             &self.workspace,
             &mut study.geometry,
@@ -353,8 +364,7 @@ impl Server {
     fn edit(&mut self, args: &Value, call: &Call) -> Result<Value> {
         let project = self.project(args)?;
         let old = &project.current;
-        let mut study = old.study.clone();
-        patch(&mut study, args)?;
+        let study = patch(old.study.clone(), args)?;
         let changed = study != old.study;
         let dry_run = args["dry_run"] == true;
         if !changed {
@@ -479,7 +489,9 @@ fn preset(name: &str) -> Study {
     study
 }
 
-fn patch(study: &mut Study, args: &Value) -> Result<()> {
+fn patch(mut study: Study, args: &Value) -> Result<Study> {
+    // Checks come from the core study, never from tool arguments.
+    let checks = std::mem::take(&mut study.face_checks);
     let mut data = json!(study);
     for key in ["mesh", "solver"] {
         if let Some(fields) = args[key].as_object() {
@@ -507,7 +519,7 @@ fn patch(study: &mut Study, args: &Value) -> Result<()> {
     }
     // Apply the same wire bounds to imported JSON, including discovery-only studies.
     schema::validate_study(&data)?;
-    let candidate: Study = serde_json::from_value(data)?;
+    let mut candidate: Study = serde_json::from_value(data)?;
     if !matches!(study.geometry, Geometry::Block { .. })
         && study.mesh != candidate.mesh
         && (!study.constraints.is_empty() || !study.loads.is_empty())
@@ -519,6 +531,6 @@ fn patch(study: &mut Study, args: &Value) -> Result<()> {
             "Provide both constraints and loads, or clear both with [] and inspect the new faces.",
         ));
     }
-    *study = candidate;
-    Ok(())
+    candidate.face_checks = checks;
+    Ok(candidate)
 }

@@ -287,6 +287,52 @@ fn cad_bars_resolve_relative_paths_and_select_the_two_end_faces() {
 }
 
 #[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT"]
+fn inspect_still_lists_faces_when_stl_reclassification_invalidates_a_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut study = Study {
+        geometry: Geometry::Stl {
+            path: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad/plate.stl"),
+            scale_to_mm: 1.,
+        },
+        ..Default::default()
+    };
+    let mesh = rattle_core::build_mesh(&study.geometry, &study.mesh).unwrap();
+    let bore = &mesh.faces[mesh.face_index("stl:8").unwrap()];
+    assert!(bore.area_mm2 > 140.);
+    study.constraints[0].face = mesh
+        .faces
+        .iter()
+        .find(|f| f.normal[0] < -0.99)
+        .unwrap()
+        .id
+        .clone();
+    study.loads = vec![Load::Pressure {
+        face: bore.id.clone(),
+        mpa: 1.,
+    }];
+    study.capture_face_checks(&mesh).unwrap();
+    study.mesh.size_mm = 2.;
+    let path = dir.path().join("plate.json");
+    fs::write(&path, serde_json::to_vec(&study).unwrap()).unwrap();
+    success(&run(dir.path(), &["validate", "plate.json"]));
+
+    study.mesh.feature_angle_deg = 5.;
+    fs::write(&path, serde_json::to_vec(&study).unwrap()).unwrap();
+    let page = success(&run(dir.path(), &["inspect", "plate.json"]));
+    let patch = page["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == bore.id)
+        .unwrap();
+    assert!(patch["area_mm2"].as_f64().unwrap() < 2.);
+    for command in ["validate", "deck", "solve"] {
+        failure(run(dir.path(), &[command, "plate.json"]), "reselect");
+    }
+}
+
+#[test]
 #[ignore = "allocates a one-million-node mesh and solution"]
 fn million_node_axial_benchmark() {
     let dir = tempfile::tempdir().unwrap();

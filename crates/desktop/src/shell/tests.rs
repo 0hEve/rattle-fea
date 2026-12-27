@@ -138,6 +138,37 @@ fn edits_use_stable_face_ids_and_do_not_mutate_before_apply() {
     assert_eq!(study.constraints, Study::default().constraints);
 }
 
+#[test]
+fn stale_checks_survive_value_edits_until_the_last_assignment_is_removed() {
+    let mut study = Study::default();
+    let mesh = rattle_core::build_mesh(&study.geometry, &study.mesh).unwrap();
+    study.geometry = Geometry::Step {
+        path: "part.step".into(),
+    };
+    study.loads.push(Load::Pressure {
+        face: "x+".into(),
+        mpa: 1.,
+    });
+    study.capture_face_checks(&mesh).unwrap();
+    study.face_checks[1].area_mm2 *= 2.;
+    let edit = |index| Edit {
+        entry: Entry::Load(Load::Pressure {
+            face: "x+".into(),
+            mpa: 2.,
+        }),
+        index,
+    };
+    edit(Some(1)).commit(&mut study, false);
+    assert!(study.verify_face_checks(&mesh).is_err());
+    edit(Some(1)).commit(&mut study, true);
+    assert!(study.verify_face_checks(&mesh).is_err());
+    edit(Some(0)).commit(&mut study, true);
+    assert_eq!(study.face_checks.len(), 1);
+    edit(None).commit(&mut study, false);
+    study.capture_face_checks(&mesh).unwrap();
+    assert_eq!(study.face_checks[1].area_mm2, mesh.faces[1].area_mm2);
+}
+
 // Exercise egui's actual widgets and popup focus without a window or GL context.
 struct UiTest {
     _dir: tempfile::TempDir,
@@ -409,16 +440,54 @@ fn import_solve_and_confirm_cad_remesh() {
         let summary = &ui.app.doc.solution.as_ref().unwrap().summary;
         assert!((summary.max_displacement_mm - 0.005).abs() < 1e-7);
         assert!((summary.max_von_mises_mpa - 10.0).abs() < 1e-3);
+        let saved = ui._dir.path().join("assigned.json");
+        ui.app.doc.path = Some(saved.clone());
+        ui.app.save(false).unwrap();
+        let mut study = jobs::read_study(&saved).unwrap();
+        assert_eq!(study.face_checks.len(), 2);
+        study
+            .verify_face_checks(ui.app.doc.mesh().unwrap())
+            .unwrap();
         ui.click("Mesh");
         ui.click("Remesh");
         ui.click("Cancel");
         assert!(ui.app.doc.solution.is_some());
+        assert_eq!(ui.app.doc.study.face_checks, study.face_checks);
         ui.click("Remesh");
         ui.click("Clear assignments and mesh");
         finish(&mut ui.app.doc).unwrap();
         assert!(!ui.app.doc.has_face_assignments());
+        assert!(ui.app.doc.study.face_checks.is_empty());
         assert!(ui.app.doc.solution.is_none());
         assert!(ui.app.doc.selected.is_none());
+
+        // Simulate reopening against a face with the same tag and opposite normal.
+        study.face_checks[1].normal[0] *= -1.;
+        jobs::save_study(&study, &saved).unwrap();
+        ui.app.open(saved.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while ui.app.doc.job.is_some() {
+            assert!(Instant::now() < deadline);
+            ui.app.tick(&ui.ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!(ui.app.tab, Tab::Diagnostics);
+        assert!(ui.app.doc.error.as_ref().unwrap().contains("mean normal"));
+        assert!(ui.app.doc.mesh().is_some() && ui.app.doc.has_face_assignments());
+        assert!(ui.app.doc.solve().is_err());
+        assert!(ui.app.save(false).is_err());
+        assert_eq!(jobs::read_study(&saved).unwrap(), study);
+        ui.click("Total force");
+        ui.click("Delete");
+        ui.app.select_face(study.face_checks[1].id.clone());
+        ui.click("Pressure");
+        ui.click("Add");
+        ui.app.save(false).unwrap();
+        let fresh = jobs::read_study(&saved).unwrap();
+        assert_eq!(fresh.face_checks.len(), 2);
+        fresh
+            .verify_face_checks(ui.app.doc.mesh().unwrap())
+            .unwrap();
     }
 }
 

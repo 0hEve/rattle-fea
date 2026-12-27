@@ -49,6 +49,9 @@ such as 1 for mm or 25.4 for inches. Remove block-only `divisions`. CAD import
 requires [Gmsh with OpenCASCADE and HXT](cad.md). Set `RATTLE_GMSH` to its
 absolute executable path if needed. Block examples run without Gmsh.
 
+To refine selected CAD faces, set [`mesh.face_sizes`](local-sizing.md) using
+the face IDs returned by `inspect`.
+
 1. Run `inspect` with empty `constraints` and `loads` to discover selectable faces.
    It returns mesh counts, quality, volume and a page of face IDs, areas,
    centres, bounds, average outward normals and triangle counts. A curved
@@ -61,6 +64,12 @@ absolute executable path if needed. Block examples run without Gmsh.
 3. Run `validate` to prepare the supports and loads without solving. Review
    `locked_dofs` (restrained displacement components), `loaded_nodes` and
    warnings. A successful preflight cannot guarantee solver convergence.
+
+If a [saved face check](cad.md#saved-face-checks) fails, `validate`, `deck`
+and `solve` stop. Use `inspect` on the same JSON to find the current faces.
+After confirming each affected assignment, update its ID and replace the
+matching `face_checks` entry with the new face measurements from `inspect`,
+omitting `triangles`. The desktop or MCP can also save a fresh set of checks.
 
 The [STEP bar](../examples/bar-step.json) and [STL bar](../examples/bar-stl.json)
 use the same load and reference values as the small block below. Inspect

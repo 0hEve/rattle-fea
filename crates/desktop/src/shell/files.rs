@@ -96,6 +96,13 @@ impl Desktop {
                 destination(path, "json")?
             }
         };
+        if let Some(data) = &self.doc.meshed {
+            self.doc.study.capture_face_checks(&data.mesh)?;
+        } else if !matches!(self.doc.study.geometry, Geometry::Block { .. })
+            && self.doc.has_face_assignments()
+        {
+            bail!("Build the mesh before saving CAD face assignments.");
+        }
         jobs::save_study(&self.doc.study, &path)
             .with_context(|| format!("Cannot save {}", path.display()))?;
         self.doc.dirty = false;

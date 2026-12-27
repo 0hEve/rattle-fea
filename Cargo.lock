@@ -2322,6 +2322,7 @@ dependencies = [
  "clap",
  "eframe",
  "glam",
+ "png",
  "rattle-core",
  "rfd",
  "serde",

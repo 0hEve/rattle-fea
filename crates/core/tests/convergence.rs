@@ -170,7 +170,7 @@ fn cantilever() -> Result<()> {
                 face: tip.clone(),
                 total_n: load,
             }],
-            solver: Default::default(),
+            ..Default::default()
         };
         let solution = checked_solve(&mesh, &study, load, 150.)?;
         *row = beam_means(&mesh, &solution, &tip)?;
@@ -356,7 +356,7 @@ fn thick_cylinder() -> Result<()> {
                 face: bore.id.clone(),
                 mpa: 1.,
             }],
-            solver: Default::default(),
+            ..Default::default()
         };
         // Projected area of the bore in each transverse direction is 5 x 5 mm².
         let solution = checked_solve(&mesh, &study, [25., 25., 0.], 20.)?;

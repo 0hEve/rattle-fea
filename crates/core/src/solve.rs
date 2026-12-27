@@ -150,8 +150,9 @@ pub fn solve(
     let mut applied_moment = [Sum::default(); 3];
     let mut reaction_moment = [Sum::default(); 3];
     let mut imbalance_moment = [Sum::default(); 3];
-    let mut scale = 0.0;
-    let mut spread: f64 = 0.0;
+    let mut force_scale = Sum::default();
+    let mut min = mesh.nodes[0];
+    let mut max = mesh.nodes[0];
     let mut free_residual2 = 0.0;
     let mut work = Sum::default();
     let mut max_displacement_node = 0;
@@ -175,10 +176,12 @@ pub fn solve(
                 reactions[i][a] = 0.0;
             }
             net[a] = f[a] + reactions[i][a];
-            scale += f[a].abs();
+            min[a] = min[a].min(mesh.nodes[i][a]);
+            max[a] = max[a].max(mesh.nodes[i][a]);
         }
+        // A diagonal force counts once, independent of the chosen axes.
+        force_scale.add((f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt());
         let arm = std::array::from_fn(|a| mesh.nodes[i][a] - moment_origin_mm[a]);
-        spread = spread.max(arm[0].abs()).max(arm[1].abs()).max(arm[2].abs());
         add_moment(&mut applied_moment, arm, f);
         add_moment(&mut reaction_moment, arm, reactions[i]);
         // Keep the balance check independent of rounding the two large totals.
@@ -214,11 +217,10 @@ pub fn solve(
                 .all(|x| x.is_finite()),
         "nonphysical work or non-finite equilibrium data"
     );
-    if imbalance_n.iter().any(|f| f.abs() > 1e-5 * scale)
-        || imbalance_moment_n_mm
-            .iter()
-            .any(|m| m.abs() > 1e-5 * scale * spread)
-    {
+    let spread = (0..3).map(|a| max[a] - min[a]).fold(0., f64::max);
+    let norm = |v: V3| v[0].hypot(v[1]).hypot(v[2]);
+    let tolerance_n = force_scale.value * 1e-5;
+    if norm(imbalance_n) > tolerance_n || norm(imbalance_moment_n_mm) > tolerance_n * spread {
         warnings.push(
             "Force or moment balance exceeds 1e-5 of the load scale. Tighten the solver tolerance."
                 .into(),

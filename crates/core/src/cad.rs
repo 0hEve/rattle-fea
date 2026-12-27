@@ -1,13 +1,14 @@
 //! Host-side CAD import. Only generated commands and fixed basenames reach Gmsh.
 mod gmsh;
 mod msh;
+pub(crate) mod sizing;
 mod stl;
 mod topology;
+mod units;
 
 use crate::{mesh, Geometry, Mesh, MeshSettings, MAX_NODES};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
-use std::io;
 
 /// Mesh one STEP solid or one closed, oriented STL shell in millimetres.
 pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
@@ -23,6 +24,7 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         }
         Geometry::Block { .. } => bail!("Use build_mesh for a block, not CAD import"),
     };
+    let fields = sizing::fields(kind, settings)?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     ensure!(
         ext.eq_ignore_ascii_case(kind) || (kind == "step" && ext.eq_ignore_ascii_case("stp")),
@@ -38,7 +40,7 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         "CAD file not found or not a regular file: {}",
         path.display()
     );
-    let mut input = File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let input = File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("rattle-cad-");
     #[cfg(unix)]
@@ -51,22 +53,29 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         .context("Cannot create private CAD working directory")?;
     let work = dir.path();
     // Never merge a supplied path as Gmsh source, even if it has a CAD suffix.
+    let mut unit_warning = None;
     let source = if let Geometry::Stl { scale_to_mm, .. } = geometry {
         let skin = File::create(work.join("skin.msh"))?;
         let (volume, area) = stl::convert(input, *scale_to_mm, skin)?;
         gmsh::Source::Stl { volume, area }
     } else {
-        io::copy(&mut input, &mut File::create(work.join("part.step"))?)?;
+        unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
         gmsh::Source::Step
     };
-    let warnings = gmsh::run(work, source, settings)?;
+    let warnings = gmsh::run(work, source, settings, &fields)?;
     let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
     let (mut mesh, ids) = msh::read(file, settings.max_nodes, kind)?;
     mesh.warnings = warnings;
+    if let Some(warning) = unit_warning {
+        mesh.warnings.insert(0, warning.into());
+    }
     if kind == "stl" {
         mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
     }
     mesh::describe_faces(&mut mesh, &ids)?;
+    for local in &settings.face_sizes {
+        mesh.face_index(&local.face)?;
+    }
     Ok(mesh)
 }
 
