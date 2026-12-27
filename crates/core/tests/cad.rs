@@ -222,7 +222,15 @@ fn step_bore_preserves_curvature_and_ids_under_refinement() {
         .position(|f| f.min_mm[0] > 15. && f.max_mm[0] < 25.)
         .unwrap();
     let face = &fine.faces[bore];
-    assert!((face.area_mm2 / (2. * PI * 4. * 6.) - 1.).abs() < 0.01);
+    let bore_error = |m: &Mesh| (m.faces[bore].area_mm2 / (2. * PI * 4. * 6.) - 1.).abs();
+    let warns = |m: &Mesh| {
+        m.warnings
+            .iter()
+            .any(|w| w.contains("STEP face area") && w.contains(&face.id))
+    };
+    assert_eq!(warns(&coarse), bore_error(&coarse) > 0.02);
+    assert!(bore_error(&fine) < 0.01);
+    assert!(!warns(&fine));
     for f in fine.facets.iter().filter(|f| f.face as usize == bore) {
         let [a, b, c] = f.nodes.map(|n| fine.nodes[n as usize]);
         for [x, y, _] in [a, b, c] {
@@ -317,6 +325,7 @@ fn stl_bore_survives_classification_and_angle_controls_patches() {
     let mesh = build_mesh(&part, &settings).unwrap();
     verify(&mesh);
     assert!(mesh.faces.len() >= 7 && mesh.faces.iter().all(|f| f.id.starts_with("stl:")));
+    assert!(!mesh.warnings.iter().any(|w| w.contains("STEP face area")));
     let volume = mesh_stats(&mesh).unwrap().volume_mm3;
     assert!((volume / (6. * (40. * 24. - PI * 16.)) - 1.).abs() < 0.01);
     assert!(mesh

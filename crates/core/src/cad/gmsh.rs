@@ -125,8 +125,16 @@ If (#shell() != #surfaces())
 EndIf
 volume = Mass Volume{volumes(0)};
 area = 0;
+faceAreas = "";
 For i In {0:#surfaces()-1}
-  area += Mass Surface{surfaces(i)};
+  faceArea = Mass Surface{surfaces(i)};
+  area += faceArea;
+  // Batch records so a redirected Printf need not open the file for every face.
+  faceAreas = StrCat(faceAreas, Sprintf("step:%.0f %.17g ", surfaces(i), faceArea));
+  If ((i+1) % 16 == 0 || i+1 == #surfaces())
+    Printf(faceAreas) >> "step-areas.txt";
+    faceAreas = "";
+  EndIf
 EndFor"#.to_string(),
         Source::Stl { volume, area } => format!(r#"volume = {volume:e};
 area = {area:e};
