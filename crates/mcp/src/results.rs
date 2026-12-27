@@ -368,19 +368,22 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
     }
     if include_means {
         call.check()?;
+        let invalid_means = |message: &str| {
+            Failure::new("invalid_means", message, "Check geometry, loads and units.")
+        };
         let means = core::field_means(
             mesh,
             &solution.displacement,
             &solution.stress,
             selection.face,
         )
-        .map_err(|error| {
-            Failure::new(
-                "invalid_means",
-                error.to_string(),
-                "Check geometry, loads and units.",
-            )
-        })?;
+        .map_err(|error| invalid_means(&error.to_string()))?;
+        // The solved material is homogeneous and linear, so its compliance
+        // maps the mean stress directly to the mean engineering strain.
+        let mean_strain = strain(job, means.mean_stress_mpa);
+        if !mean_strain.iter().all(|v| v.is_finite()) {
+            return Err(invalid_means("mean strain is out of range"));
+        }
         let measure = if selection.face.is_some() {
             "area_mm2"
         } else {
@@ -388,6 +391,8 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
         };
         data[measure] = json!(means.measure);
         data["mean_displacement_mm"] = json!(means.mean_displacement_mm);
+        data["mean_stress_mpa"] = tensor(means.mean_stress_mpa);
+        data["mean_strain"] = tensor(mean_strain);
         data["mean_von_mises_mpa"] = json!(means.mean_von_mises_mpa);
     }
     if let Some(face) = args.get("face") {

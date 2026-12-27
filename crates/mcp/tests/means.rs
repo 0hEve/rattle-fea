@@ -37,18 +37,39 @@ fn means_are_opt_in_and_use_the_solved_face_even_after_remeshing() {
     for key in ["area_mm2", "volume_mm3", "mean_von_mises_mpa"] {
         assert_eq!(output[key]["type"], "number");
     }
+    let components = ["xx", "yy", "zz", "xy", "yz", "zx"];
+    for key in ["mean_stress_mpa", "mean_strain"] {
+        assert_eq!(output[key]["type"], "object");
+        assert_eq!(output[key]["additionalProperties"], false);
+        assert_eq!(output[key]["required"], json!(components));
+        for component in components {
+            assert_eq!(output[key]["properties"][component]["type"], "number");
+        }
+    }
 
-    let job = solve(&mut c, json!({"preset":"cantilever"}));
+    let job = solve(
+        &mut c,
+        json!({"preset":"cantilever","material":"Structural steel"}),
+    );
     let id = &job["job_id"];
     let mut args = json!({"job_id":id,"field":"displacement_mm","face":"x+"});
     let original = c.ok("probe", args.clone());
-    assert!(original.get("mean_displacement_mm").is_none());
+    let extras = [
+        "area_mm2",
+        "mean_displacement_mm",
+        "mean_von_mises_mpa",
+        "mean_stress_mpa",
+        "mean_strain",
+    ];
+    for key in extras {
+        assert!(original.get(key).is_none());
+    }
     args["include_means"] = json!(false);
     assert_eq!(c.ok("probe", args.clone()), original);
     c.ok(
         "study_edit",
         json!({"study_id":job["study_id"],"expected_revision":1,
-        "mesh":{"divisions":[2,1,1]}}),
+        "mesh":{"divisions":[2,1,1]},"material":"Aluminium 6061-T6"}),
     );
     args["include_means"] = json!(true);
     let mut face = c.ok("probe", args);
@@ -65,7 +86,14 @@ fn means_are_opt_in_and_use_the_solved_face_even_after_remeshing() {
         section["mean_von_mises_mpa"].as_f64().unwrap(),
         1e-10,
     );
-    for key in ["area_mm2", "mean_displacement_mm", "mean_von_mises_mpa"] {
+    // Traction on the X cut gives signed zx shear. Use the original steel's
+    // shear modulus, even after the study changes to aluminium.
+    let tau_zx = section["resultant_n"][2].as_f64().unwrap() / (24. * 16.);
+    assert!(tau_zx < 0.);
+    close(&face["mean_stress_mpa"]["zx"], tau_zx, 1e-10);
+    let shear_modulus = 200_000. / (2. * (1. + 0.3));
+    close(&face["mean_strain"]["zx"], tau_zx / shear_modulus, 1e-15);
+    for key in extras {
         face.as_object_mut().unwrap().remove(key);
     }
     assert_eq!(face, original);
@@ -89,13 +117,16 @@ fn volume_means_and_nodal_reactions_have_distinct_semantics() {
     assert_eq!(solid["count"], 480);
     close(&solid["volume_mm3"], 10000., 1e-10);
     close(&solid["mean_von_mises_mpa"], 10., 1e-6);
+    close(&solid["mean_stress_mpa"]["xx"], 10., 1e-6);
+    close(&solid["mean_strain"]["xx"], 0.00005, 1e-11);
     close(&solid["mean_displacement_mm"][0], 0.0025, 1e-9);
     let mut args = json!({"job_id":id,"field":"rx_n","face":"x-"});
     let reaction = c.ok("probe", args.clone());
     close(&reaction["resultant_n"][0], -1000., 1e-3);
     assert!(reaction.get("mean_displacement_mm").is_none());
     args["include_means"] = json!(true);
-    c.error("probe", args.clone(), "invalid_input");
+    let error = c.error("probe", args.clone(), "invalid_input");
+    assert_eq!(error["field"], "arguments.include_means");
     args["field"] = json!("ux_mm");
     args["include_means"] = json!("true");
     c.error("probe", args, "invalid_input");
@@ -103,6 +134,40 @@ fn volume_means_and_nodal_reactions_have_distinct_semantics() {
         "study_close",
         json!({"study_id":job["study_id"],"expected_revision":1}),
     );
+}
+
+#[test]
+fn volume_mean_zz_balances_the_end_load_in_tension_and_compression() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = Client::spawn(&[root.path()]);
+    for force in [1000., -1000.] {
+        let job = solve(
+            &mut c,
+            json!({"geometry":{"kind":"block","size_mm":[10,8,30]},
+                "mesh":{"divisions":[2,2,6]},"material":"Structural steel",
+                "constraints":[{"face":"z-","lock":[true,true,true]}],
+                "loads":[{"kind":"force","face":"z+","total_n":[0,0,force]}]}),
+        );
+        let solid = c.ok(
+            "probe",
+            json!({"job_id":job["job_id"],"field":"zz_mpa","include_means":true}),
+        );
+        // The clamp prevents lateral contraction at one end. Stress varies,
+        // but the volume integral of zz still equals force times length.
+        let stress = &solid["mean_stress_mpa"];
+        let zz = force * 30. / solid["volume_mm3"].as_f64().unwrap();
+        close(&stress["zz"], zz, 1e-6);
+        let lateral = stress["xx"].as_f64().unwrap() + stress["yy"].as_f64().unwrap();
+        close(
+            &solid["mean_strain"]["zz"],
+            (zz - 0.3 * lateral) / 200_000.,
+            1e-11,
+        );
+        c.ok(
+            "study_close",
+            json!({"study_id":job["study_id"],"expected_revision":1}),
+        );
+    }
 }
 
 #[test]

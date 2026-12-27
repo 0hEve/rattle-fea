@@ -9,6 +9,9 @@ pub struct FieldMeans {
     pub measure: f64,
     /// Signed global components, in X, Y, Z order.
     pub mean_displacement_mm: V3,
+    /// Signed raw stress in xx, yy, zz, xy, yz, zx order.
+    pub mean_stress_mpa: Tensor,
+    /// Weighted mean of the per-element von Mises stresses.
     pub mean_von_mises_mpa: f64,
 }
 
@@ -27,6 +30,7 @@ pub fn field_means(
     );
     let mut measure = Sum::default();
     let mut u = [Sum::default(); 3];
+    let mut sigma = [Sum::default(); 6];
     let mut vm = Sum::default();
     let mut add = |nodes: &[u32], owner: usize, weight: f64| -> Result<()> {
         ensure!(
@@ -34,15 +38,19 @@ pub fn field_means(
             "invalid integration measure"
         );
         measure.add(weight);
-        // Each linear shape function integrates to A/3 or V/4. The raw
-        // von Mises value is constant throughout its owner tetrahedron.
+        // Each linear shape function integrates to A/3 or V/4.
         let share = weight / nodes.len() as f64;
         for &node in nodes {
             for (sum, component) in u.iter_mut().zip(displacement[node as usize]) {
                 sum.add(share * component);
             }
         }
-        vm.add(weight * von_mises(stress[owner]));
+        // Raw stress is constant throughout the owner tetrahedron.
+        let raw = stress[owner];
+        for (sum, component) in sigma.iter_mut().zip(raw) {
+            sum.add(weight * component);
+        }
+        vm.add(weight * von_mises(raw));
         Ok(())
     };
     let node_exists = |&n: &u32| (n as usize) < mesh.nodes.len();
@@ -68,14 +76,18 @@ pub fn field_means(
     let measure = measure.value;
     ensure!(measure.is_finite() && measure > 0., "invalid total measure");
     let mean_displacement_mm = u.map(|sum| sum.value / measure);
+    let mean_stress_mpa = sigma.map(|sum| sum.value / measure);
     let mean_von_mises_mpa = vm.value / measure;
     ensure!(
-        mean_displacement_mm.iter().all(|v| v.is_finite()) && mean_von_mises_mpa.is_finite(),
+        mean_displacement_mm.iter().all(|v| v.is_finite())
+            && mean_stress_mpa.iter().all(|v| v.is_finite())
+            && mean_von_mises_mpa.is_finite(),
         "field means are out of range"
     );
     Ok(FieldMeans {
         measure,
         mean_displacement_mm,
+        mean_stress_mpa,
         mean_von_mises_mpa,
     })
 }

@@ -129,6 +129,8 @@ fn output(name: &str, required: &[&str]) -> Value {
             "area_mm2",
             "volume_mm3",
             "mean_displacement_mm",
+            "mean_stress_mpa",
+            "mean_strain",
             "mean_von_mises_mpa",
         ]),
         "results" => keys.extend(["study_id", "table", "face", "point_mm"]),
@@ -161,6 +163,11 @@ fn output(name: &str, required: &[&str]) -> Value {
                 json!({"type":"number","exclusiveMinimum":0})
             }
             "mean_displacement_mm" | "point_mm" => array(json!({"type":"number"}), 3, 3),
+            "mean_stress_mpa" | "mean_strain" => {
+                let components = ["xx", "yy", "zz", "xy", "yz", "zx"];
+                let properties = components.map(|key| (key, json!({"type":"number"})));
+                object(Value::from_iter(properties), &components)
+            }
             "at_mm" | "area_mm2" | "mean_von_mises_mpa" => json!({"type":"number"}),
             "min" | "max" if name == "section" => object(
                 json!({"element_id":{"type":"integer","minimum":0}, "von_mises_mpa":{"type":"number"},
@@ -331,9 +338,9 @@ fn definitions() -> Vec<Value> {
             object(extend(json!({"job_id":id,"face":id,"table":choice(&["nodes","elements","reactions","facets","warnings"]),
                 "point_mm":array(json!({"type":"number","minimum":-1e75,"maximum":1e75}),3,3),
                 "ids":array(count.clone(),1,PAGE_LIMIT)}),&page), &["job_id","table"]), &["job_id","revision","total","rows"],true),
-        tool("probe","Min/max, zero-based IDs and locations for a scalar on the whole job or one face. Face extrema use unique nodes or adjoining tetrahedra. Set include_means for signed displacement and raw von Mises means. Reaction probes return resultant_n over restrained nodes.",
+        tool("probe","Scalar min/max, zero-based IDs and locations on the whole job or one face. Face extrema use unique nodes or adjoining tetrahedra. Set include_means for displacement, signed stress, engineering strain and raw von Mises means. Reactions return resultant_n over restrained nodes.",
             object(json!({"job_id":id,"face":id,"field":choice(&crate::results::fields()),
-                "include_means":{"type":"boolean","default":false,"description":"On displacement or element probes, also return mean_displacement_mm (signed XYZ vector) and mean_von_mises_mpa weighted by undeformed face area (area_mm2) or whole volume (volume_mm3)."}}),&["job_id","field"]), &["job_id","revision","min","max"],true),
+                "include_means":{"type":"boolean","default":false,"description":"Displacement or element probes only. Weight mean_displacement_mm (signed XYZ), mean_stress_mpa, mean_strain (engineering shear) and mean_von_mises_mpa by undeformed face area (area_mm2) or whole volume (volume_mm3)."}}),&["job_id","field"]), &["job_id","revision","min","max"],true),
         tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa) and XYZ forces (N). resultant_n integrates traction on the positive normal. For a free-body check, positive_side_nodal_n sums applied forces and reactions at nodes > at_mm (>= at the mesh maximum). resultant_minus_nodal_n is integrated minus nodal. Crossing loads and supports split by node. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
             object(json!({"job_id":id,"axis":choice(&["x","y","z"]),"at_mm":number}), &["job_id","axis","at_mm"]),
             &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n","positive_side_nodal_n","resultant_minus_nodal_n"],true),
