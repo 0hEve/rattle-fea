@@ -197,10 +197,15 @@ intersections between unrelated faces or detect every gap or overlap in a
 mesh. Check geometry and mesh quality before preparing a deck.
 
 The [standalone solver](../crates/core/src/serial.rt) checks the final
-relative residual with the original element forces, in input order. For
-repeated applications it can [assemble one block per mesh edge](../crates/core/src/serial_edges.rt).
-The matrix-free solver handles small systems and meshes that would exceed
-the 128 MiB budget for extra sparse arrays. See the [standalone benchmark](rattle-toolchain.md#compare-standalone-solvers)
+relative residual with the original element forces in input order. Large
+ordered blocks can use [geometric multigrid](../crates/core/src/grid/standalone.rt).
+For general solids it can [assemble one block per mesh edge](../crates/core/src/serial_edges.rt).
+The default allowance for extra sparse arrays is 2,048 MiB. The deck,
+results and working vectors need additional memory. Set
+[`RATTLE_FEA_SPARSE_MIB`](rattle-toolchain.md#limit-sparse-workspace) to a
+smaller value to limit those arrays. If neither acceleration fits, the
+matrix-free element solver can take much longer. See the
+[standalone benchmark](rattle-toolchain.md#compare-standalone-solvers)
 to time two Rattle builds on the same prepared decks.
 
 ## Reproduce the axial benchmark

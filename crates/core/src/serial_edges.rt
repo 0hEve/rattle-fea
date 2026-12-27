@@ -46,6 +46,21 @@ impl Block {
         ]
     }
 
+    // Fuse kernel::block and the scatter into the nine stored entries.
+    // Keep the same f64 operations and element order for each coefficient.
+    fn accumulate(&mut self, [x, y, z]: V3, [a, b, c]: V3, volume: f64, lambda: f64, mu: f64) {
+        let diag = mu * (x * a + y * b + z * c);
+        self.xx += (lambda * (x * a) + mu * (a * x) + diag) * volume;
+        self.xy += (lambda * (x * b) + mu * (a * y)) * volume;
+        self.xz += (lambda * (x * c) + mu * (a * z)) * volume;
+        self.yx += (lambda * (y * a) + mu * (b * x)) * volume;
+        self.yy += (lambda * (y * b) + mu * (b * y) + diag) * volume;
+        self.yz += (lambda * (y * c) + mu * (b * z)) * volume;
+        self.zx += (lambda * (z * a) + mu * (c * x)) * volume;
+        self.zy += (lambda * (z * b) + mu * (c * y)) * volume;
+        self.zz += (lambda * (z * c) + mu * (c * z) + diag) * volume;
+    }
+
     fn subtract(&self, out: &mut V3, x: f64, y: f64, z: f64) {
         out[0] -= self.xx * x + self.xy * y + self.xz * z;
         out[1] -= self.yx * x + self.yy * y + self.yz * z;
@@ -126,14 +141,14 @@ impl Rows<'_> {
     // Intersect two sorted rows to find the shared predecessors s < j.
     fn factor(
         &self,
-        diag: &[Dense],
+        diag: &[Block],
         lower: &mut [Block],
         inverse: &mut [Dense],
         shift: f64,
     ) -> bool {
         for i in 0..diag.len() {
             // Decouple prescribed components on both sides of each block.
-            let mut d = transfer::project(diag[i], self.fixed[i], self.fixed[i]);
+            let mut d = transfer::project(diag[i].dense(), self.fixed[i], self.fixed[i]);
             for a in 0..3 {
                 if self.fixed[i][a] {
                     d[a][a] = 1.0;
@@ -306,7 +321,8 @@ impl pcg::Operator for System<'_> {
 // A small Galerkin correction handles smooth displacement modes that local
 // triangular sweeps remove slowly. This grid supplies basis functions only.
 // All stiffness, including the contribution around holes, comes from K.
-const MAX_COARSE: usize = 144;
+const MAX_COARSE: usize = 1536;
+const BLOCK_PAIR: usize = 2 * 9 * 8;
 
 #[derive(Clone, Copy)]
 struct Point {
@@ -340,14 +356,54 @@ fn interpolate(p: V3, min: V3, span: V3, cells: [usize; 3], stride: [usize; 3]) 
     }
 }
 
-fn distribute(matrix: &mut [Dense], n: usize, p: Point, q: Point, block: Dense) {
-    for a in 0..4 {
-        for b in 0..4 {
-            let weight = p.w[a] * q.w[b];
-            if weight != 0.0 {
-                transfer::add_block(&mut matrix[p.id[a] * n + q.id[b]], weight, block);
+// A block row spans at most radius entries either side of the
+// diagonal. Clip its left end at column zero and cap its length at n.
+#[derive(Clone, Copy)]
+struct Band {
+    radius: usize,
+    pitch: usize,
+}
+
+impl Band {
+    fn new(n: usize, radius: usize) -> Self {
+        Self {
+            radius,
+            pitch: n.min(2 * radius + 1),
+        }
+    }
+
+    fn offset(&self, row: usize) -> usize {
+        row * self.pitch - row.saturating_sub(self.radius)
+    }
+
+    fn distribute(&self, matrix: &mut [Dense], p: Point, q: Point, block: Dense) {
+        for a in 0..4 {
+            let start = self.offset(p.id[a]);
+            for b in 0..4 {
+                let weight = p.w[a] * q.w[b];
+                if weight != 0.0 {
+                    transfer::add_block(&mut matrix[start + q.id[b]], weight, block);
+                }
             }
         }
+    }
+
+    // Add the transpose while packing the scalar upper band. All three
+    // components end at the same final block. Leave any row padding zero.
+    fn symmetrize(&self, matrix: &[Dense]) -> (Vec<f64>, usize, f64) {
+        let size = 3 * (matrix.len() / self.pitch);
+        let width = 3 * (self.radius + 1);
+        let mut g = vec![0.0; size * width];
+        let mut peak: f64 = 0.0;
+        for i in 0..size {
+            let end = size.min(i - i % 3 + width);
+            for j in i..end {
+                g[i * width + j - i] = matrix[self.offset(i / 3) + j / 3][i % 3][j % 3]
+                    + matrix[self.offset(j / 3) + i / 3][j % 3][i % 3];
+            }
+            peak = peak.max(g[i * width]);
+        }
+        (g, width, peak)
     }
 }
 
@@ -356,9 +412,14 @@ impl Rows<'_> {
         &self,
         nodes: &[V3],
         order: &[(f64, usize)],
-        diag: &[Dense],
+        diag: &[Block],
+        spare: usize,
     ) -> (Vec<Point>, Vec<f64>, usize) {
-        if nodes.len() < 512 {
+        // Even at full bandwidth both matrices together fit in two blocks
+        // per pair of coarse vertices. Grow their worst-case storage
+        // linearly with the fine mesh, within the remaining sparse budget.
+        let pairs = (5 * nodes.len()).min(spare / BLOCK_PAIR);
+        if nodes.len() < 512 || pairs < 8 * 8 {
             return (Vec::new(), Vec::new(), 0);
         }
         let mut min = nodes[0];
@@ -388,7 +449,7 @@ impl Rows<'_> {
                 }
             }
             let next = n / (cells[a] + 1) * (cells[a] + 2);
-            if next > limit {
+            if next > limit || next * next > pairs {
                 break;
             }
             cells[a] += 1;
@@ -403,44 +464,45 @@ impl Rows<'_> {
             step *= cells[a] + 1;
         }
 
-        // Assemble P^T (lower(K) + diag(K)/2) P. Add the transpose below.
-        // Derive the band from actual edges, including any long ones.
+        // Include long edges in the band. Each interpolation stencil spans
+        // the sum of the three strides, starting at its cell's lowest ID.
         let mut points = Vec::with_capacity(nodes.len());
-        let mut matrix = vec![ZERO; n * n];
-        let mut width = 0;
+        let mut gap = 0;
         for i in 0..nodes.len() {
             let p = interpolate(nodes[order[i].1], min, span, cells, stride);
             points.push(p);
-            let mut d = transfer::project(diag[i], self.fixed[i], self.fixed[i]);
+            for edge in self.start[i]..self.start[i + 1] {
+                let q = &points[self.columns[edge] as usize];
+                gap = gap.max(p.id[0].abs_diff(q.id[0]));
+            }
+        }
+        let band = Band::new(n, gap + stride[0] + stride[1] + stride[2]);
+
+        // Assemble P^T (lower(K) + diag(K)/2) P. Add the transpose below.
+        let mut matrix = vec![ZERO; n * band.pitch];
+        for i in 0..nodes.len() {
+            let p = points[i];
+            let mut d = transfer::project(diag[i].dense(), self.fixed[i], self.fixed[i]);
             for row in &mut d {
                 for v in row {
                     *v *= 0.5;
                 }
             }
-            distribute(&mut matrix, n, p, p, d);
+            band.distribute(&mut matrix, p, p, d);
             for edge in self.start[i]..self.start[i + 1] {
                 let j = self.columns[edge] as usize;
                 let q = points[j];
-                width = width.max(3 * (1 + p.id[3].max(q.id[3]) - p.id[0].min(q.id[0])));
                 let k = transfer::project(self.blocks[edge].dense(), self.fixed[i], self.fixed[j]);
-                distribute(&mut matrix, n, p, q, k);
+                band.distribute(&mut matrix, p, q, k);
             }
         }
 
-        let size = n * 3;
-        let mut g = vec![0.0; size * width];
-        let mut peak: f64 = 0.0;
-        for i in 0..size {
-            for j in i..size.min(i + width) {
-                g[i * width + j - i] = matrix[(i / 3) * n + j / 3][i % 3][j % 3]
-                    + matrix[(j / 3) * n + i / 3][j % 3][i % 3];
-            }
-            peak = peak.max(g[i * width]);
-        }
+        let (mut g, width, peak) = band.symmetrize(&matrix);
+        drop(matrix);
         // A basis function can lie entirely outside the part. Regularize
         // only this coarse inverse and drop the correction on a bad pivot.
         let shift = 1e-10 * peak;
-        for i in 0..size {
+        for i in 0..3 * n {
             let (row, rest) = g[i * width..].split_at_mut(width);
             if !transfer::eliminate(row, rest, shift) {
                 return (Vec::new(), Vec::new(), 0);
@@ -492,9 +554,36 @@ impl System<'_> {
     }
 }
 
-// Return None when the graph exceeds the budget, so a structured deck can
-// try a stencil after all graph storage has been dropped. Otherwise return
-// the iterations charged to this candidate, starting from zero.
+const MAX_SPARSE_MIB: usize = 2048;
+const EDGE_BYTES: usize = BLOCK_PAIR + 8;
+
+// Reserve the node permutation, rank, offsets, locks, permuted load, two
+// diagonals and interpolation (264 bytes per node). Refinement needs a
+// u32 head and at most one row of (u32, Dense) per possible neighbor.
+// Count all six u32s per tet even if shrinking the column buffer frees
+// space. Also count the final offset and the coarse solve scratch vector.
+fn graph_budget(nodes: usize, tets: usize, mib: usize) -> usize {
+    let bytes = mib.min(MAX_SPARSE_MIB) * 1024 * 1024;
+    bytes
+        .saturating_sub(nodes.saturating_mul(264 + 4 + 76))
+        .saturating_sub(tets.saturating_mul(24))
+        .saturating_sub(8 + 24 * MAX_COARSE)
+}
+
+fn fits_budget(edges: usize, available: usize, mib: usize) -> bool {
+    if edges > available / EDGE_BYTES {
+        eprintln!(
+            "Sparse estimate over {} MiB. Skipping edge assembly.",
+            mib.min(MAX_SPARSE_MIB)
+        );
+        return false;
+    }
+    true
+}
+
+// Return the iterations charged to this candidate. None asks the caller
+// to try the grid after all edge storage has been dropped. Every candidate
+// is checked with the original element operator in input order.
 pub(crate) fn iterate(
     problem: &serial::Problem<'_>,
     lambda: f64,
@@ -506,35 +595,36 @@ pub(crate) fn iterate(
 ) -> Option<usize> {
     let n = x.len();
     let m = problem.tets.len();
-    // Bound extra array storage. Each node needs ordering, rank, offsets,
-    // locks, a permuted rhs, two diagonals and four interpolation entries.
-    // The column buffer retains six u32s per tet. Each unique edge adds
-    // two 3x3 blocks. Reserve two dense coarse matrices and one vector.
-    // Allow refinement a u32 head and at most one full row (76 bytes per
-    // neighbor), plus a pair of u32s for every transposed edge.
-    const BUDGET: usize = 128 * 1024 * 1024;
-    const NODE: usize = 264 + 4 + 76;
-    const PAIR: usize = 2 * 9 * 8;
-    if n < 32 || max_iter < 16 {
+    if n < 32 || max_iter < 16 || rhs.iter().all(|v| *v == [0.0; 3]) {
         return Some(0);
-    }
-    if n > BUDGET / NODE || m > BUDGET / 24 {
-        return None;
-    }
-    let workspace = NODE * n + 8 + 24 * m + (PAIR * MAX_COARSE + 24) * MAX_COARSE;
-    if workspace > BUDGET {
-        return None;
     }
 
-    // A volume mesh typically has more edges than tetrahedra. Skip the
-    // sort and graph allocation if even one edge per tet would be too much.
-    // Check the actual edge count again before allocating any blocks.
-    let max_edges = (BUDGET - workspace) / (PAIR + 8);
-    if m > max_edges {
-        return None;
-    }
-    if rhs.iter().all(|v| *v == [0.0; 3]) {
-        return Some(0);
+    // The old 128 MiB graph limit sent ordered blocks to multigrid at
+    // about 85k nodes. Keep that path ahead of the larger edge allocation.
+    // A failed grid match leaves x untouched, so arbitrary CAD meshes can
+    // still use the full sparse allowance. Never try the same grid twice.
+    let fallback = if n >= 80_000 {
+        if let Some(steps) =
+            crate::grid::standalone::iterate(problem, lambda, mu, rhs, x, rtol, max_iter)
+        {
+            return Some(steps);
+        }
+        Some(0)
+    } else {
+        None
+    };
+
+    // Each unique edge needs K, L and two u32s for refinement links.
+    // Check a cheap one-edge-per-tet estimate before constructing the
+    // graph, then the actual edge count before allocating either block.
+    let mib = match std::env::var("RATTLE_FEA_SPARSE_MIB") {
+        Ok(value) => value.parse::<usize>().unwrap_or(0),
+        Err(std::env::VarError::NotPresent) => MAX_SPARSE_MIB,
+        Err(_) => 0,
+    };
+    let available = graph_budget(n, m, mib);
+    if !fits_budget(m, available, mib) {
+        return fallback;
     }
 
     // A geometric sweep gives nearby nodes similar elimination ranks even
@@ -548,31 +638,32 @@ pub(crate) fn iterate(
     for i in 0..n {
         rank[order[i].1] = i as u32;
     }
-    let (start, columns) = pattern(problem.tets, &rank);
-    if columns.len() > max_edges {
-        return None;
+    let (start, mut columns) = pattern(problem.tets, &rank);
+    if !fits_budget(columns.len(), available, mib) {
+        return fallback;
     }
+    let spare = available - EDGE_BYTES * columns.len();
+    columns.shrink_to_fit();
 
     let mut blocks = vec![Block::new(ZERO); columns.len()];
-    let mut diag = vec![ZERO; n];
+    let mut diag = vec![Block::new(ZERO); n];
     for &tet in problem.tets {
         let (v, g) = kernel::gradients(serial::gather(problem.nodes, tet));
         let ids = renumber(tet, &rank);
         for a in 0..4 {
             let i = ids[a] as usize;
-            transfer::add_block(&mut diag[i], 1.0, kernel::block(g[a], g[a], v, lambda, mu));
+            diag[i].accumulate(g[a], g[a], v, lambda, mu);
             for b in 0..4 {
                 if ids[b] < ids[a] {
                     let row = &columns[start[i]..start[i + 1]];
                     let p = start[i] + row.binary_search(&ids[b]).unwrap();
-                    let mut k = blocks[p].dense();
-                    transfer::add_block(&mut k, 1.0, kernel::block(g[a], g[b], v, lambda, mu));
-                    blocks[p] = Block::new(k);
+                    blocks[p].accumulate(g[a], g[b], v, lambda, mu);
                 }
             }
         }
     }
 
+    drop(rank);
     let mut fixed = Vec::with_capacity(n);
     let mut load = Vec::with_capacity(n);
     for &(_, node) in &order {
@@ -591,7 +682,8 @@ pub(crate) fn iterate(
     // factor is usable, leave the original Jacobi solve its entire budget.
     for shift in [0.0, 0.02, 0.08, 0.5] {
         if rows.factor(&diag, &mut lower, &mut inverse, shift) {
-            let (points, coarse, width) = rows.coarse(problem.nodes, &order, &diag);
+            let (points, coarse, width) = rows.coarse(problem.nodes, &order, &diag, spare);
+            drop(diag);
             let system = System {
                 rows,
                 lower: &lower,
@@ -609,4 +701,76 @@ pub(crate) fn iterate(
         }
     }
     Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_allowance_handles_large_solids_and_extreme_counts() {
+        // Check the allowance without allocating a million-node mesh.
+        let available = graph_budget(1_000_000, 6_000_000, MAX_SPARSE_MIB);
+        let edges = 8_000_000;
+        assert!(available >= edges * EDGE_BYTES + MAX_COARSE * MAX_COARSE * BLOCK_PAIR);
+        assert_eq!(graph_budget(1_000_000, 6_000_000, usize::MAX), available);
+        assert_eq!(graph_budget(1_000_000, 6_000_000, 128), 0);
+        assert_eq!(graph_budget(512, 2000, 0), 0);
+        assert_eq!(graph_budget(usize::MAX, 1, MAX_SPARSE_MIB), 0);
+        assert_eq!(graph_budget(32, usize::MAX, MAX_SPARSE_MIB), 0);
+        assert!(fits_budget(1, EDGE_BYTES, 1));
+        assert!(!fits_budget(1, EDGE_BYTES - 1, 1));
+    }
+
+    #[test]
+    fn coarse_band_keeps_the_last_block_and_zeroes_scalar_padding() {
+        let n = 8;
+        for radius in [1, 3, n - 1] {
+            let band = Band::new(n, radius);
+            let mut matrix = vec![ZERO; n * band.pitch];
+            for i in 0..n {
+                for j in i.saturating_sub(radius)..n.min(i + radius + 1) {
+                    let block = &mut matrix[band.offset(i) + j];
+                    assert_eq!(*block, ZERO);
+                    *block = [[(i + 1) as f64; 3]; 3];
+                }
+            }
+            let (g, width, peak) = band.symmetrize(&matrix);
+            assert_eq!(peak, (2 * n) as f64);
+            for (i, row) in g.chunks_exact(width).enumerate() {
+                for (offset, &v) in row.iter().enumerate() {
+                    let j = (i + offset) / 3;
+                    let expected = if j < n && j <= i / 3 + radius {
+                        (i / 3 + j + 2) as f64
+                    } else {
+                        0.0
+                    };
+                    assert_eq!(v, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fused_assembly_matches_the_element_kernel_entry_for_entry() {
+        let (volume, g) = kernel::gradients([
+            [5.0, -4.0, 3.0],
+            [7.0, -3.0, 4.0],
+            [4.0, -1.0, 2.0],
+            [6.0, -2.0, 8.0],
+        ]);
+        let mut expected = ZERO;
+        let mut actual = Block::new(ZERO);
+        for nu in [-0.4, 0.0, 0.33, 0.49] {
+            let (lambda, mu) = kernel::lame(70_000.0, nu);
+            for gi in g {
+                for gj in g {
+                    let k = kernel::block(gi, gj, volume, lambda, mu);
+                    transfer::add_block(&mut expected, 1.0, k);
+                    actual.accumulate(gi, gj, volume, lambda, mu);
+                    assert_eq!(actual.dense(), expected);
+                }
+            }
+        }
+    }
 }
