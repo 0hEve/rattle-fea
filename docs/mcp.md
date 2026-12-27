@@ -102,6 +102,37 @@ undeformed locations, and the signed vector or tensor there.
 of the peak element](inspection.md#restraints-at-the-peak) (0–4) for that job.
 Use `probe` for a face check or `results` for individual records.
 
+### Start a STEP solve from known points
+
+With the server rooted at `examples`, this `study_open` fixes both bolt seats
+on the [filleted bracket](../examples/bracket/README.md) and applies 1 kN to
+the front ring. No STEP tags are needed.
+
+```json
+{
+  "geometry":{"kind":"step","path":"bracket/bracket.step"},
+  "material":"Aluminium 6061-T6",
+  "mesh":{"size_mm":2.5,"min_size_mm":1.25,"curvature_samples":30},
+  "constraints":[
+    {"face":{"point_mm":[-52,6,10],"normal":[0,0,1]},"lock":[true,true,true]},
+    {"face":{"point_mm":[40,6,10],"normal":[0,0,1]},"lock":[true,true,true]}
+  ],
+  "loads":[{"kind":"force","face":{"point_mm":[-17,-15,74],"normal":[0,-1,0]},"total_n":[0,1000,0]}],
+  "solve":true,"request_key":"bracket-1"
+}
+```
+
+Check `resolved_faces` for each inline pick, for example
+`{"field":"loads[0].face","id":"step:36"}`. Poll `job` if running. If the
+solve fails during `study_open`, the picks appear in `error.resolved_faces`.
+
+To **review before solving**, omit `solve` and `request_key`. Check the three
+IDs with `faces`, confirm `applied_n` is approximately `[0,1000,0]` and review
+warnings. Then call `solve` with the returned `study_id` and `expected_revision`
+set to the reviewed revision.
+
+## Tools
+
 | Tool | Purpose |
 | --- | --- |
 | `materials` | List named material presets and their numeric properties. |
@@ -157,8 +188,18 @@ For the block above, find the loaded end with `faces`.
 
 The result includes the ID, zero-based face index, area, center, bounds,
 a point on the surface, triangle count and area-weighted mean outward normal.
-Use **the full string ID** for loads and supports. Blocks have `x-`, `x+`,
+For a direct pick use **the full string ID**. Blocks have `x-`, `x+`,
 `y-`, `y+`, `z-`, `z+`. For CAD use the IDs returned for that mesh.
+
+`study_open` and `study_edit` also accept a filter object in `face` for
+constraints, forces and pressures. Include at least one of `point_mm`,
+`plane`, `center_mm`, `normal`, `id`, `min_area_mm2` or `max_area_mm2`.
+Each must match exactly one face on the resulting mesh. Omit `expect_count`
+and paging fields. A miss or ambiguity returns `face_count` with the row in
+`field`, `observed` and up to six `candidate_ids`. Up to 16 inline picks can
+be mixed with IDs across both arrays per call. Dry runs also report
+`resolved_faces`. Saved studies keep concrete IDs and CAD face checks.
+`mesh.face_sizes` needs IDs before meshing.
 
 Filters combine with AND. Optional `id` tests equality. Plane tests cover
 the entire face. `center_mm` and `normal` compare components individually.
@@ -166,11 +207,11 @@ Length and normal tolerances default to 10⁻⁶. A curved face can have a short
 or zero mean normal. `expect_count` applies before pagination. A mismatch
 returns the observed count and up to six candidate IDs.
 
-Use `point_mm:[x,y,z]` in `faces` or `expect_faces` to pick a face at a known
-location. A face matches if the shortest Euclidean distance to any of its
+Use `point_mm:[x,y,z]` inline, in `faces` or in `expect_faces` to pick a face
+at a known location. A face matches if the shortest Euclidean distance to any of its
 undeformed mesh triangles is at most `tolerance_mm` (default 10⁻⁶ mm).
-An edge or vertex can match several faces. Aim inside the face and use
-`expect_count:1`. The returned `point_mm` is a sample vertex on the face.
+An edge or vertex can match several faces. Aim inside the face. When querying
+`faces`, use `expect_count:1`. The returned `point_mm` is a sample vertex.
 
 For the [STEP bracket](../examples/bracket/README.md), root the server at
 `examples` and call `study_open` with `{"study_path":"bracket/bracket.json"}`.
@@ -499,6 +540,7 @@ Malformed protocol requests and unknown tools use JSON-RPC errors.
 cargo test --locked -p rattle-mcp
 cargo test --locked -p rattle-mcp --test analysis imported_bar -- --ignored
 cargo test --locked -p rattle-mcp --test point_faces -- --ignored
+cargo test --locked -p rattle-mcp --test inline_faces -- --ignored
 cargo test --locked -p rattle-mcp --test means -- --ignored
 cargo test --locked -p rattle-mcp million_node -- --ignored
 ```

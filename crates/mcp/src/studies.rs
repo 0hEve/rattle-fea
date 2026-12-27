@@ -130,7 +130,7 @@ impl Snapshot {
         data["revision"] = json!(self.revision);
     }
 
-    pub fn preview(&self) -> Value {
+    pub fn preview(&self, args: &Value) -> Value {
         let s = &self.study;
         let mut geometry = s.geometry.clone();
         if let Some(path) = files::geometry_path(&mut geometry) {
@@ -150,12 +150,13 @@ impl Snapshot {
             .iter()
             .chain(self.boundary.iter().flat_map(|b| b.warnings.iter()));
         crate::add_warnings(&mut data, warnings);
+        faces::report(s, args, &mut data);
         self.identify(&mut data);
         data
     }
 
     fn inspect(&self, args: &Value) -> Result<Value> {
-        let mut data = self.preview();
+        let mut data = self.preview(args);
         let s = &self.study;
         let section = args["section"].as_str();
         let page = match section {
@@ -358,7 +359,7 @@ impl Server {
         } else {
             preset(args["preset"].as_str().unwrap_or("cantilever"))
         };
-        let mut study = patch(study, args)?;
+        let (mut study, pending) = patch(study, args)?;
         let source = Source::capture(
             &self.workspace,
             &mut study.geometry,
@@ -366,6 +367,7 @@ impl Server {
         )
         .map_err(Failure::file)?;
         let model = Arc::new(Model::build(&study, source.as_ref(), call)?);
+        pending.resolve(&model.mesh, &mut study)?;
         let id = handle("study");
         let current = Arc::new(Snapshot::prepare(id.clone(), 1, study, model, args)?);
         self.capacity(&current)?;
@@ -382,32 +384,33 @@ impl Server {
         if let Some(job) = job {
             job.open_status(args, call)
         } else {
-            Ok(project.current.preview())
+            Ok(project.current.preview(args))
         }
     }
 
     fn edit(&mut self, args: &Value, call: &Call) -> Result<Value> {
         let project = self.project(args)?;
         let old = &project.current;
-        let study = patch(old.study.clone(), args)?;
-        let changed = study != old.study;
-        let dry_run = args["dry_run"] == true;
-        if !changed {
-            faces::check(&old.model.mesh, args)?;
-            let mut data = old.preview();
-            data["dry_run"] = dry_run.into();
-            data["changed"] = false.into();
-            return Ok(data);
-        }
+        let (mut study, pending) = patch(old.study.clone(), args)?;
         let model = if study.mesh == old.study.mesh {
             old.model.clone()
         } else {
             Arc::new(Model::build(&study, project.source.as_ref(), call)?)
         };
+        pending.resolve(&model.mesh, &mut study)?;
+        let changed = study != old.study;
+        let dry_run = args["dry_run"] == true;
+        if !changed {
+            faces::check(&old.model.mesh, args)?;
+            let mut data = old.preview(args);
+            data["dry_run"] = dry_run.into();
+            data["changed"] = false.into();
+            return Ok(data);
+        }
         let revision = old.revision + u64::from(!dry_run);
         let next = Snapshot::prepare(old.id.clone(), revision, study, model, args)?;
         self.capacity(&next)?;
-        let mut result = next.preview();
+        let mut result = next.preview(args);
         result["dry_run"] = json!(dry_run);
         result["changed"] = json!(changed);
         call.check()?;
@@ -519,7 +522,7 @@ fn preset(name: &str) -> Study {
     study
 }
 
-fn patch(mut study: Study, args: &Value) -> Result<Study> {
+fn patch(mut study: Study, args: &Value) -> Result<(Study, faces::Pending)> {
     // Checks come from the core study, never from tool arguments.
     let checks = std::mem::take(&mut study.face_checks);
     let mut data = json!(study);
@@ -549,6 +552,7 @@ fn patch(mut study: Study, args: &Value) -> Result<Study> {
     }
     // Apply the same wire bounds to imported JSON, including discovery-only studies.
     schema::validate_study(&data)?;
+    let pending = faces::Pending::take(&mut data)?;
     let mut candidate: Study = serde_json::from_value(data)?;
     // Reclassifying STL patches can reuse an ID for a different surface.
     if matches!(study.geometry, Geometry::Stl { .. })
@@ -569,5 +573,5 @@ fn patch(mut study: Study, args: &Value) -> Result<Study> {
         ));
     }
     candidate.face_checks = checks;
-    Ok(candidate)
+    Ok((candidate, pending))
 }

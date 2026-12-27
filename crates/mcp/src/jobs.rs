@@ -363,8 +363,13 @@ impl Job {
     }
 
     pub fn open_status(&self, args: &Value, call: &Call) -> Result<Value> {
-        let mut data = self.snapshot.preview();
-        let mut status = self.status(args, call, true)?;
+        let mut data = self.snapshot.preview(args);
+        let mut status = self.status(args, call, true).map_err(|mut failure| {
+            if let Some(resolved) = data.get_mut("resolved_faces") {
+                failure.0["resolved_faces"] = resolved.take();
+            }
+            failure
+        })?;
         data.as_object_mut()
             .unwrap()
             .append(status.as_object_mut().unwrap());
