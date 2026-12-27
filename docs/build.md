@@ -214,8 +214,10 @@ Before uploading, the packager extracts the archive and runs each program.
 
 - The desktop must accept `--help` and reject an unknown option. Both checks
   use process exit codes so they also work with the Windows GUI executable.
-- The CLI solves `examples/bar.json`. CI adds `--check-cad` to solve the
-  packaged STEP and STL bars too.
+- The CLI solves `examples/bar.json`. CI adds `--check-cad` to solve both
+  CAD bars and the [pressurized sphere](convergence.md#optional-pressurized-sphere).
+  The sphere checks outward motion, projected loads, support reactions and
+  moment balance with three separate symmetry planes.
 - The packager runs `rattle-mcp --print-config --root examples`, verifies
   both absolute paths and uses that configuration from a different working
   directory. It checks tool discovery, point selection and weighted mean

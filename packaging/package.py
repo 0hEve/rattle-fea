@@ -5,6 +5,7 @@ import contextlib
 import filecmp
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -44,6 +45,8 @@ EXAMPLES = (
     "bracket/bracket.json",
     "bracket/bracket-fine.json",
     "bracket/bracket.step",
+    "sphere/sphere.json",
+    "sphere/octant.step",
     "cad/bar.step",
     "cad/bar.stl",
     "cad/plate.step",
@@ -236,6 +239,26 @@ def check_bar(source, result, tolerance):
     print(f"{source} passed the axial check.")
 
 
+def check_sphere(report):
+    """Test pressure direction and three different symmetry restraints on a curved STEP part."""
+    result = report["summary"]
+    # Each axis sees the projection of the 1 MPa bore onto a quarter disk of
+    # radius 10 mm. The analytical radial motion at the bore is 0.00004 mm.
+    # Allow for the faceted pressure surface in this small demo mesh.
+    force = math.pi * 10**2 / 4
+    if not (
+        result["relative_residual"] <= report["solver"]["relative_tolerance"]
+        and len(result["applied_n"]) == 3
+        and all(math.isclose(f, force, rel_tol=0.02) for f in result["applied_n"])
+        and math.dist(result["reaction_n"], [-f for f in result["applied_n"]]) < 1e-3
+        and math.hypot(*result["imbalance_moment_n_mm"]) < 0.02
+        and math.isclose(result["max_displacement_mm"], 4e-5, rel_tol=0.05)
+        and math.sumprod(result["max_displacement_position_mm"], result["max_displacement_vector_mm"]) > 0
+    ):
+        raise SystemExit(f"Packaged sphere failed the pressure and symmetry check: {result}")
+    print("Packaged CLI sphere/sphere.json passed the pressure and symmetry check.")
+
+
 def smoke_mcp(server, examples):
     # Follow the same setup as GETTING_STARTED, then launch from another directory.
     config = json.loads(subprocess.check_output(
@@ -316,13 +339,19 @@ def smoke_test(folder, platform, check_cad):
             raise SystemExit(f"Desktop {option} exited {process.returncode}: {process.stdout!r}")
 
     cli = folder / ("rattle" + suffix)
+
+    def solve(study):
+        command = [cli, "solve", "examples/" + study]
+        return json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+
     studies = ["bar.json"]
     if check_cad:
         studies.extend(["bar-step.json", "bar-stl.json"])
     for study in studies:
-        command = [cli, "solve", "examples/" + study]
-        report = json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+        report = solve(study)
         check_bar(f"Packaged CLI {study}", report["summary"], report["solver"]["relative_tolerance"])
+    if check_cad:
+        check_sphere(solve("sphere/sphere.json"))
     smoke_mcp(folder / ("rattle-mcp" + suffix), folder / "examples")
 
 
@@ -334,7 +363,7 @@ def main():
         help="use the pinned preview compiler to include rattle-native (trusted source only)",
     )
     parser.add_argument(
-        "--check-cad", action="store_true", help="also solve the STEP and STL bars with installed Gmsh"
+        "--check-cad", action="store_true", help="also solve the CAD bars and pressurized sphere with Gmsh"
     )
     args = parser.parse_args()
     out = args.out_dir.resolve()

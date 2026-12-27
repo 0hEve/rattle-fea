@@ -73,6 +73,7 @@ Expect **0.005 mm**, **10 MPa** and **−1,000 N** along X. If the job is
 running, call `job` with `{"request_key":"bar-1","wait_ms":500,"trace":true}`.
 The [drilled plate example](examples/mcp/plate.py) shows how to select faces
 geometrically, check the exact match count, apply a load and inspect results.
+For a single `study_open` request, [pick faces by point and normal](docs/mcp.md#start-a-step-solve-from-known-points).
 The [bracket example](examples/mcp/bracket.py) picks the metal around three
 holes by point and normal, measures an [interior section](docs/sections.md)
 and saves a study you can open in the desktop.
@@ -103,7 +104,7 @@ and two STEP studies with more than five million elements each.
 
 **Check mesh sensitivity before using a result.** A converged linear solve
 can still underestimate bending on a coarse mesh. The fine bracket predicts
-0.414 mm peak motion. Check the [beam and pressure cylinder](docs/convergence.md),
+0.414 mm peak motion. Check the [beam, cylinder and hollow sphere](docs/convergence.md),
 [independent direct solve](docs/sparse-performance.md#independent-field-check)
 and your own load case. Sharp corners and idealized fixtures can produce
 mesh-dependent peaks. Yield strength is a reference. Contact, plasticity,

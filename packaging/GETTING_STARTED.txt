@@ -54,6 +54,12 @@ plate and examples/bracket/bracket-fine.json can use substantial memory.
 Check the selected faces after changing a model or Gmsh version. Verify
 results before making engineering decisions.
 
+For pressure on a curved surface, open examples/sphere/sphere.json.
+Three symmetry planes hold the model in their normal directions. A 1 MPa
+pressure on the inner wall should move it outward by about 0.00004 mm.
+The model represents one eighth of a hollow steel sphere. See the mesh
+refinement checks at https://github.com/0hEve/rattle-fea/blob/main/docs/convergence.md
+
 Connect an agent
 ----------------
 
