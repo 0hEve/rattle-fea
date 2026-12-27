@@ -227,6 +227,8 @@ pub mod kernel;
 pub mod mesh;
 #[path = "pcg.rt"]
 pub mod pcg;
+#[path = "serial.rt"]
+pub mod serial;
 pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};

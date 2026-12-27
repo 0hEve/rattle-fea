@@ -162,3 +162,35 @@ fn cancellation_and_nonconvergence_never_return_partial_fields() {
     let err = solve(&m, &s, &Cancel::new(false), &|_, _| {}).unwrap_err();
     assert!(err.to_string().contains("converge"), "{err}");
 }
+
+#[test]
+fn accelerated_solution_matches_the_standalone_rattle_operator() {
+    let (study, mesh) = block([24., 8., 8.], [6, 2, 2]);
+    let boundary = prepare(&mesh, &study).unwrap();
+    let reference = serial::Problem {
+        nodes: &mesh.nodes,
+        tets: &mesh.tets,
+        fixed: &boundary.fixed,
+        forces: &boundary.forces,
+        young_mpa: study.material.young_mpa,
+        poisson: study.material.poisson,
+    };
+    let mut u = vec![[0.; 3]; mesh.nodes.len()];
+    let mut r = u.clone();
+    let mut stress = vec![[0.; 6]; mesh.tets.len()];
+    let (_, relative, status) = reference
+        .solve(&mut u, &mut r, &mut stress, 1e-10, 5000)
+        .unwrap();
+    assert_eq!(status, 0);
+    assert!(relative <= 1e-10);
+    let fast = run(&mesh, &study);
+    for (x, y) in fast.displacement.iter().flatten().zip(u.iter().flatten()) {
+        near(*x, *y, 1e-10);
+    }
+    for (x, y) in fast.reactions.iter().flatten().zip(r.iter().flatten()) {
+        near(*x, *y, 1e-6);
+    }
+    for (x, y) in fast.stress.iter().flatten().zip(stress.iter().flatten()) {
+        near(*x, *y, 1e-6);
+    }
+}
