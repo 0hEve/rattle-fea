@@ -1,0 +1,67 @@
+// Linear Tet4 load integration, shared by Rust and Rattle.
+pub fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Return zero for inverted cells and determinants at roundoff scale.
+pub fn volume_mm3(p: [[f64; 3]; 4]) -> f64 {
+    let a = difference(p[1], p[0]);
+    let b = difference(p[2], p[0]);
+    let c = difference(p[3], p[0]);
+    let det = dot(a, cross(b, c));
+    let mut h = 0.0_f64;
+    for k in 0..3 {
+        h = h.max(a[k].abs()).max(b[k].abs()).max(c[k].abs());
+    }
+    if det <= 64.0 * f64::EPSILON * h * h * h {
+        return 0.0;
+    }
+    det / 6.0
+}
+
+/// Outward unit normal times triangle area, in mm².
+pub fn area_vector(p: [[f64; 3]; 3]) -> [f64; 3] {
+    let n = cross(difference(p[1], p[0]), difference(p[2], p[0]));
+    [0.5 * n[0], 0.5 * n[1], 0.5 * n[2]]
+}
+
+/// Each linear triangle shape function integrates to one third of the area.
+pub fn surface_force(
+    area: [f64; 3],
+    fraction: f64,
+    total_n: [f64; 3],
+    pressure_mpa: f64,
+) -> [f64; 3] {
+    let mut force = [0.0; 3];
+    for k in 0..3 {
+        let applied = total_n[k] * fraction;
+        let pressure = pressure_mpa * area[k];
+        let net = applied - pressure;
+        // Exact opposing tractions can round differently through the area
+        // fraction and the normal. Use a relative bound local to this axis.
+        let roundoff = 8.0 * f64::EPSILON * applied.abs().max(pressure.abs());
+        if !net.is_finite() || net.abs() > roundoff {
+            force[k] = net / 3.0;
+        }
+    }
+    force
+}
+
+/// Each linear tetrahedron shape function integrates to one quarter of the
+/// volume. Convert mm³ to m³ before applying density in kg/m³ and gravity in m/s².
+pub fn body_force(volume: f64, density: f64, gravity: [f64; 3]) -> [f64; 3] {
+    let mass = volume * 1.0e-9 * density / 4.0;
+    [mass * gravity[0], mass * gravity[1], mass * gravity[2]]
+}
