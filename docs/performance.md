@@ -80,3 +80,32 @@ restraint can keep increasing with refinement.
 Use the [independent direct solve](sparse-performance.md#independent-field-check)
 to check the algebra on a particular mesh. Use the [analytical convergence
 tests](convergence.md) to check the approximation as mesh size changes.
+
+## Check bracket refinement through MCP
+
+With [Gmsh](install-gmsh.md) and uv installed, run the [stdio example](../tools/validation/bracket.py)
+from the repository root. It uses Python 3.11+ and the official MCP SDK 2.4.1.
+
+```sh
+cargo build --locked --release -p rattle-mcp
+uv run tools/validation/bracket.py target/release/rattle-mcp
+uv run tools/validation/bracket.py target/release/rattle-mcp --fine
+```
+
+The default run checks the same [STEP bracket](../examples/bracket/README.md)
+at 2.5, 1.5 and 1.2 mm. Each mesh must reproduce the two fixed bolt seats,
+the front ring and its 1,000 N load along +Y. The script checks solver tolerance,
+force and moment balance, and `1000 × ring_mean_uy_mm = 2 × strain_energy_n_mm`.
+
+`--fine` adds 0.66 mm with 109 curvature samples. Allow several GiB of RAM.
+If the measured node count exceeds the cap on this step, the script records
+the rejection and retries once at 0.72 mm with 100 samples. The JSON on stdout
+reports the actual settings and counts. Wall time includes meshing, any retry,
+setup checks, solving and probes within one server session.
+
+`relative_change` is `(finer − previous) / finer` for two area-weighted means,
+the ring's Y displacement and von Mises stress on the [Z = 32 mm cut](sections.md).
+The first row has no comparison. These changes measure sensitivity to spacing
+without establishing an error bound. Use the raw peak, its location and the
+number of restrained vertices to inspect local effects. A peak alone cannot
+establish design safety.
