@@ -350,6 +350,9 @@ fn imported_bar_face_selection_solve_and_reopen() {
         let saved: Value =
             serde_json::from_slice(&fs::read(folder.join("solved.json")).unwrap()).unwrap();
         assert_eq!(saved["geometry"]["path"], file_name);
+        assert_eq!(saved["face_checks"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["face_checks"][0]["id"], fixed);
+        assert_eq!(saved["face_checks"][1]["id"], pull);
         c.error(
             "study_open",
             json!({"study_path":"nested/solved.json","mesh":{"size_mm":4}}),
@@ -375,6 +378,70 @@ fn imported_bar_face_selection_solve_and_reopen() {
         c.error("write", save, "file_error");
         assert!(!dir.path().join("changed.json").exists());
     }
+}
+
+#[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT"]
+fn saved_step_with_reused_end_tags_needs_fresh_picks() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let original = include_str!("../../../examples/cad/bar.step");
+    let source = dir.path().join("bar.step");
+    fs::write(&source, original).unwrap();
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/bar-step.json")).unwrap();
+    input["geometry"]["path"] = "bar.step".into();
+    fs::write(dir.path().join("legacy.json"), input.to_string()).unwrap();
+    let study = c.ok("study_open", json!({"study_path":"legacy.json"}));
+    c.ok(
+        "write",
+        json!({"study_id":study["study_id"],"expected_revision":1,
+        "format":"study_json","path":"checked.json"}),
+    );
+
+    // Same solid, same surface tags and areas. Reverse only the order of the ends.
+    fs::write(&source, original.replace("(#17,#137,", "(#137,#17,")).unwrap();
+    let failure = c.error(
+        "study_open",
+        json!({"study_path":"checked.json","solve":true}),
+        "reselect_faces",
+    );
+    assert!(failure["message"].as_str().unwrap().contains("step:1"));
+    let blank = c.ok(
+        "study_open",
+        json!({"study_path":"checked.json","constraints":[],"loads":[]}),
+    );
+    assert_eq!(blank["ready"], false);
+    let id = &blank["study_id"];
+    let mut end = |x| {
+        c.ok(
+            "faces",
+            json!({"study_id":id,"plane":{"axis":"x","at_mm":x},
+        "expect_count":1}),
+        )["rows"][0]["id"]
+            .clone()
+    };
+    let (fixed, pull) = (end(0), end(100));
+    assert_eq!(fixed, "step:2");
+    assert_eq!(pull, "step:1");
+    c.ok(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":1,
+        "constraints":[{"face":fixed,"lock":[true,true,true]}],
+        "loads":[{"kind":"force","face":pull,"total_n":[1000,0,0]}]}),
+    );
+    c.ok(
+        "write",
+        json!({"study_id":id,"expected_revision":2,
+        "format":"study_json","path":"repaired.json"}),
+    );
+    let run = c.ok(
+        "study_open",
+        json!({"study_path":"repaired.json","solve":true}),
+    );
+    let done = finish(&mut c, run);
+    let stress = c.ok("probe", json!({"job_id":done["job_id"],"field":"xx_mpa"}));
+    close(&stress["min"]["value"], 10., 1e-5);
 }
 
 #[test]
