@@ -105,7 +105,9 @@ fn rejects_damaged_and_disconnected_stl_before_meshing() {
             message,
         );
     };
-    let ascii = fs::read_to_string(example("bar.stl")).unwrap();
+    let ascii = fs::read_to_string(example("bar.stl"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let first = &ascii[ascii.find("facet normal").unwrap()..ascii.find("endfacet").unwrap() + 8];
     run(ascii.replacen(first, "", 1).as_bytes(), "watertight");
     run(
@@ -123,16 +125,14 @@ fn rejects_damaged_and_disconnected_stl_before_meshing() {
         ascii.replacen("0 5 5", "0 NaN 5", 1).as_bytes(),
         "Non-finite",
     );
-    run(
-        ascii
-            .replacen(
-                "vertex 0 0 0\n    vertex 0 0 10",
-                "vertex 0 0 10\n    vertex 0 0 0",
-                1,
-            )
-            .as_bytes(),
-        "winding",
+    let reversed = ascii.replacen(
+        "vertex 0 0 0\n    vertex 0 0 10",
+        "vertex 0 0 10\n    vertex 0 0 0",
+        1,
     );
+    assert_ne!(reversed, ascii, "expected to reverse the first STL facet");
+    run(reversed.as_bytes(), "winding");
+    run(reversed.replace('\n', "\r\n").as_bytes(), "winding");
     let mut binary = fs::read(example("bar-binary.stl")).unwrap();
     run(&binary[..binary.len() - 1], "binary STL");
     let count = u32::from_le_bytes(binary[80..84].try_into().unwrap());

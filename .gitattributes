@@ -1,0 +1,2 @@
+# STL models can be binary. Keep their exact bytes even with core.autocrlf.
+*.[sS][tT][lL] -text

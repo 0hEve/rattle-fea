@@ -1,0 +1,299 @@
+"""Build the three native binaries and stage only distributable files."""
+
+import argparse
+import filecmp
+import gzip
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import struct
+import subprocess
+import tarfile
+import tempfile
+import zipfile
+
+import resvg_py
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+PLATFORMS = {
+    "aarch64-apple-darwin": "macos-arm64",
+    "x86_64-pc-windows-msvc": "windows-x64",
+    "x86_64-unknown-linux-gnu": "linux-x64",
+}
+# Keep an explicit list. Local models and generated results can coexist with
+# the project examples and must never be shipped by a recursive directory copy.
+EXAMPLES = (
+    "bar.json",
+    "beam.json",
+    "bar-step.json",
+    "bar-stl.json",
+    "plate.json",
+    "cad/bar.step",
+    "cad/bar.stl",
+    "cad/plate.step",
+    "cad/plate.stl",
+)
+
+
+def run(*args, cwd=ROOT):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def png(size):
+    return resvg_py.svg_to_bytes(
+        svg_path=str(HERE / "rattle-fea.svg"),
+        width=size,
+        height=size,
+        skip_system_fonts=True,
+    )
+
+
+def windows_resource(work):
+    # ICO directory entries point at PNG images. A zero width denotes 256 pixels.
+    sizes = [16, 24, 32, 48, 64, 128, 256]
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+    images = bytearray()
+    for size in sizes:
+        image = png(size)
+        offset = 6 + 16 * len(sizes) + len(images)
+        side = size % 256
+        directory.extend(struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(image), offset))
+        images.extend(image)
+    (work / "rattle.ico").write_bytes(directory + images)
+    (work / "rattle.rc").write_text('1 ICON "rattle.ico"\n', encoding="ascii")
+
+    rc = shutil.which("rc.exe")
+    if not rc:
+        sdk = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
+        rc = max(sdk.glob("10.*/x64/rc.exe"), default=None)
+    if not rc:
+        raise SystemExit("Install the Windows SDK with the MSVC C++ build tools (rc.exe).")
+    run(rc, "/nologo", "/fo", "rattle.res", "rattle.rc", cwd=work)
+    return work / "rattle.res"
+
+
+def build(host, work):
+    flags = ["--locked", "--release", "--target", host]
+    if PLATFORMS[host] == "windows-x64":
+        resource = windows_resource(work)
+        run("cargo", "build", *flags, "-p", "rattle-cli", "-p", "rattle-mcp")
+        # Link the icon only into the desktop executable, leaving both CLIs alone.
+        desktop = ["-p", "rattle-desktop", "--bin", "rattle-desktop"]
+        run("cargo", "rustc", *flags, *desktop, "--", "-C", f"link-arg={resource}")
+    else:
+        run("cargo", "build", *flags, "--workspace")
+
+
+def mac_app(desktop, folder, version):
+    app = folder / "Rattle FEA.app"
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    shutil.copy(desktop, contents / "MacOS")
+    iconset = folder.parent / "Rattle.iconset"
+    iconset.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        (iconset / f"icon_{size}x{size}.png").write_bytes(png(size))
+        (iconset / f"icon_{size}x{size}@2x.png").write_bytes(png(2 * size))
+    run("iconutil", "-c", "icns", iconset, "-o", contents / "Resources/Rattle.icns")
+    bundle_version = version.split("-")[0].split("+")[0]
+    info = {
+        "CFBundleName": "Rattle FEA",
+        "CFBundleDisplayName": "Rattle FEA",
+        "CFBundleIdentifier": "io.github.0heve.rattle-fea",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleExecutable": desktop.name,
+        "CFBundleIconFile": "Rattle.icns",
+        "CFBundleShortVersionString": bundle_version,
+        "CFBundleVersion": bundle_version,
+        "NSHighResolutionCapable": True,
+    }
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    run("codesign", "--force", "--sign", "-", "--timestamp=none", app)
+
+
+def stage(release, folder, platform, version):
+    folder.mkdir()
+    shutil.copy(HERE / "GETTING_STARTED.txt", folder)
+    shutil.copy(ROOT / "tools/install-gmsh.py", folder)
+    examples = ROOT / "examples"
+    files = EXAMPLES
+    if (examples / "bracket/bracket.json").is_file():
+        files += ("bracket/bracket.json", "bracket/bracket.step")
+    for name in files:
+        source = examples / name
+        if source.resolve() != source:
+            raise SystemExit(f"Refusing a linked example: {name}")
+        destination = folder / "examples" / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+
+    suffix = ".exe" if platform == "windows-x64" else ""
+    for name in ("rattle", "rattle-mcp"):
+        shutil.copy(release / (name + suffix), folder)
+    desktop = release / ("rattle-desktop" + suffix)
+    if platform == "macos-arm64":
+        mac_app(desktop, folder, version)
+    else:
+        shutil.copy(desktop, folder)
+        if platform == "linux-x64":
+            (folder / "rattle-fea.png").write_bytes(png(512))
+
+
+def mode(file):
+    return 0o755 if file.stat().st_mode & 0o111 else 0o644
+
+
+def archive(folder, platform):
+    # Normalize order, timestamps, permissions and ownership across builders.
+    files = sorted(path for path in folder.rglob("*") if path.is_file())
+    if platform == "linux-x64":
+        path = folder.parent / f"{folder.name}.tar.gz"
+        with (
+            gzip.GzipFile(path, "wb", mtime=0) as stream,
+            tarfile.open(fileobj=stream, mode="w") as tar,
+        ):
+            for file in files:
+                info = tarfile.TarInfo(file.relative_to(folder.parent).as_posix())
+                info.mode = mode(file)
+                info.size = file.stat().st_size
+                with file.open("rb") as data:
+                    tar.addfile(info, data)
+    else:
+        path = folder.parent / f"{folder.name}.zip"
+        with zipfile.ZipFile(path, "w") as bundle:
+            for file in files:
+                entry = zipfile.ZipInfo(file.relative_to(folder.parent).as_posix())
+                entry.create_system = 3
+                entry.external_attr = (0o100000 | mode(file)) << 16
+                bundle.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+    return path
+
+
+def verify(package, folder, platform):
+    check = folder.parent / "check"
+    if platform == "macos-arm64":
+        run("ditto", "-x", "-k", package, check)
+        app = check / folder.name / "Rattle FEA.app"
+        run("plutil", "-lint", app / "Contents/Info.plist")
+        run("codesign", "--verify", "--strict", "--verbose", app)
+    else:
+        shutil.unpack_archive(package, check)
+    for file in folder.rglob("*"):
+        if file.is_file():
+            extracted = check / file.relative_to(folder.parent)
+            mode_changed = platform != "windows-x64" and mode(file) != mode(extracted)
+            if mode_changed or not filecmp.cmp(file, extracted, shallow=False):
+                raise SystemExit(f"Archive changed the contents or executable bit of {file.name}")
+    return check / folder.name
+
+
+def check_bar(source, result, tolerance):
+    if not (
+        result["relative_residual"] <= tolerance
+        and abs(result["max_displacement_mm"] - 0.005) < 5e-9
+        and abs(result["max_von_mises_mpa"] - 10.0) < 1e-5
+        and abs(result["reaction_n"][0] + 1000.0) < 0.001
+    ):
+        raise SystemExit(f"{source} failed the axial check: {result}")
+    print(f"{source} passed the axial check.")
+
+
+def smoke_mcp(server, examples):
+    # A request key lets the second RPC wait for the same solve over stdio.
+    def call(request_id, tool, **args):
+        params = {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+            "name": tool,
+            "arguments": {"request_key": "packaged-bar", "wait_ms": 1000, **args},
+        }
+        return json.dumps({
+            "jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params
+        }) + "\n"
+
+    requests = call(1, "study_open", study_path="bar.json", solve=True) + call(2, "job")
+    output = subprocess.check_output(
+        [server, "--root", examples], cwd=server.parent, input=requests.encode(), timeout=30
+    )
+    replies = output.splitlines()
+    if len(replies) != 2:
+        raise SystemExit(f"Expected two MCP replies, received {len(replies)}")
+    results = []
+    for request_id, line in enumerate(replies, 1):
+        reply = json.loads(line)
+        if (
+            reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id
+            or "error" in reply or reply.get("result", {}).get("isError") is not False
+        ):
+            raise SystemExit(f"Unexpected MCP reply: {reply}")
+        results.append(reply["result"]["structuredContent"])
+    opened, job = results
+    if opened["job_id"] != job["job_id"] or job["state"] != "succeeded":
+        raise SystemExit(f"MCP did not complete the requested job: {job}")
+    check_bar("Packaged MCP bar.json", job["summary"], opened["solver"]["relative_tolerance"])
+
+
+def smoke_test(folder, platform, check_cad):
+    suffix = ".exe" if platform == "windows-x64" else ""
+    desktop = folder / ("rattle-desktop" + suffix)
+    if platform == "macos-arm64":
+        desktop = folder / "Rattle FEA.app/Contents/MacOS/rattle-desktop"
+    # Windows GUI apps may have no console. Check both Clap exit codes directly.
+    for option, expected in (("--help", 0), ("--invalid-option", 2)):
+        process = subprocess.run(
+            [desktop, option], cwd=folder, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+        )
+        if process.returncode != expected:
+            raise SystemExit(f"Desktop {option} exited {process.returncode}: {process.stdout!r}")
+
+    cli = folder / ("rattle" + suffix)
+    studies = ["bar.json"]
+    if check_cad:
+        studies.extend(["bar-step.json", "bar-stl.json"])
+    for study in studies:
+        command = [cli, "solve", "examples/" + study]
+        report = json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+        check_bar(f"Packaged CLI {study}", report["summary"], report["solver"]["relative_tolerance"])
+    smoke_mcp(folder / ("rattle-mcp" + suffix), folder / "examples")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", type=Path, default=ROOT / "dist")
+    parser.add_argument(
+        "--check-cad", action="store_true", help="also solve the STEP and STL bars with installed Gmsh"
+    )
+    args = parser.parse_args()
+    out = args.out_dir.resolve()
+    rustc = subprocess.check_output(["rustc", "-vV"], text=True, cwd=ROOT)
+    host = next(line.split()[1] for line in rustc.splitlines() if line.startswith("host: "))
+    if host not in PLATFORMS:
+        raise SystemExit(f"Unsupported Rust host {host}. Choose one of {', '.join(PLATFORMS)}.")
+    platform = PLATFORMS[host]
+    command = ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"]
+    metadata = json.loads(subprocess.check_output(command, cwd=ROOT))
+    version = next(p["version"] for p in metadata["packages"] if p["name"] == "rattle-desktop")
+    release = Path(metadata["target_directory"]) / host / "release"
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        work = Path(temp)
+        build(host, work)
+        folder = work / f"rattle-fea-{version}-{platform}"
+        stage(release, folder, platform, version)
+        package = archive(folder, platform)
+        extracted = verify(package, folder, platform)
+        smoke_test(extracted, platform, args.check_cad)
+        print(package.replace(out / package.name))
+
+
+if __name__ == "__main__":
+    main()
