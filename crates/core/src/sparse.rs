@@ -6,12 +6,12 @@ use rayon::prelude::*;
 use std::sync::{atomic::Ordering, Arc};
 
 #[path = "sparse/blocks.rt"]
-mod blocks;
+pub(crate) mod blocks;
 mod coarse;
 mod factor;
 mod ordering;
 #[path = "sparse/transfer.rt"]
-mod transfer;
+pub(crate) mod transfer;
 
 type Block = [V3; 3];
 const ZERO: Block = [[0.; 3]; 3];
