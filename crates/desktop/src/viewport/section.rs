@@ -5,7 +5,8 @@ use eframe::egui::{
     TextureOptions, Ui,
 };
 use rattle_core::{
-    section::{cut, Axis, Section, Stress, Triangle},
+    prepare,
+    section::{cut, cut_solved, Axis, FreeBody, Section, Stress, Triangle},
     von_mises, Solution, V3,
 };
 
@@ -32,6 +33,7 @@ struct State {
     hi: V3,
     axis: Axis,
     at: f64,
+    applied: Vec<V3>,
     cached: Option<anyhow::Result<Display>>,
 }
 
@@ -99,6 +101,7 @@ impl State {
             hi,
             axis: Axis::Z,
             at: middle(lo[2], hi[2]),
+            applied: Vec::new(),
             cached: None,
         }
     }
@@ -141,9 +144,14 @@ impl State {
         }
         let axis = self.axis;
         let at = self.at;
-        let result = self
-            .cached
-            .get_or_insert_with(|| Display::new(ui.ctx(), scene, axis, at));
+        let result = self.cached.get_or_insert_with(|| {
+            // The desktop solution doesn't retain applied loads. Assemble them
+            // once per solved generation, only while the inspector is open.
+            if scene.solution.is_some() && self.applied.is_empty() {
+                self.applied = prepare(scene.mesh, scene.study)?.forces;
+            }
+            Display::new(ui.ctx(), scene, &self.applied, axis, at)
+        });
         match result {
             Ok(display) => display.show(ui, scene.solution, axis, at),
             Err(error) => {
@@ -263,7 +271,13 @@ impl Samples {
 }
 
 impl Display {
-    fn new(ctx: &Context, scene: &Scene<'_>, axis: Axis, at: f64) -> anyhow::Result<Self> {
+    fn new(
+        ctx: &Context,
+        scene: &Scene<'_>,
+        applied: &[V3],
+        axis: Axis,
+        at: f64,
+    ) -> anyhow::Result<Self> {
         // Fit to the cut itself. Stage only actual intersections up to a fixed
         // budget. For exceptionally large cuts replay geometry once instead
         // of retaining millions of triangles, then cache the image and picks.
@@ -271,23 +285,21 @@ impl Display {
         let mut triangles = Vec::new();
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
-        let section = cut(
-            scene.mesh,
-            scene.solution.map(|s| s.stress.as_slice()),
-            axis,
-            at,
-            |t| {
-                for p in t.vertices_mm {
-                    for d in 0..3 {
-                        lo[d] = lo[d].min(p[d]);
-                        hi[d] = hi[d].max(p[d]);
-                    }
+        let collect = |t: Triangle| {
+            for p in t.vertices_mm {
+                for d in 0..3 {
+                    lo[d] = lo[d].min(p[d]);
+                    hi[d] = hi[d].max(p[d]);
                 }
-                if triangles.len() < LIMIT {
-                    triangles.push(t);
-                }
-            },
-        )?;
+            }
+            if triangles.len() < LIMIT {
+                triangles.push(t);
+            }
+        };
+        let section = match scene.solution {
+            Some(solution) => cut_solved(scene.mesh, solution, applied, axis, at, collect)?,
+            None => cut(scene.mesh, None, axis, at, collect)?,
+        };
         let mut samples = Samples::new(lo, hi, axis);
         if triangles.len() == section.triangle_count {
             for t in triangles {
@@ -314,7 +326,7 @@ impl Display {
             ui.label(format!("·  {} elements", summary.element_count));
             ui.weak("·  Undeformed");
         });
-        let reserve = if summary.stress.is_some() { 88. } else { 32. };
+        let reserve = if summary.stress.is_some() { 144. } else { 32. };
         let size = vec2(
             ui.available_width(),
             (ui.available_height() - reserve).max(115.),
@@ -364,15 +376,15 @@ impl Display {
                 .on_hover_cursor(CursorIcon::Crosshair)
                 .on_hover_text_at_pointer(label);
         }
-        if let Some(stress) = &summary.stress {
-            legend(ui, stress, axis);
+        if let (Some(stress), Some(free_body)) = (&summary.stress, &summary.free_body) {
+            legend(ui, stress, free_body, axis);
         } else {
             ui.weak("Element boundaries  ·  Solve to see raw von Mises stress.");
         }
     }
 }
 
-fn legend(ui: &mut Ui, stress: &Stress, axis: Axis) {
+fn legend(ui: &mut Ui, stress: &Stress, free_body: &FreeBody, axis: Axis) {
     ui.horizontal(|ui| {
         ui.strong("Raw von Mises (MPa)");
         let peak = stress.max.von_mises_mpa;
@@ -409,11 +421,41 @@ fn legend(ui: &mut Ui, stress: &Stress, axis: Axis) {
         ui.label(format!("·  Max  {}", number(stress.max.von_mises_mpa)))
             .on_hover_text(point_label(stress.max.element_id, stress.max.xyz_mm));
     });
-    let force = stress.resultant_n.map(number).join(", ");
-    ui.label(format!("Cut force (+{axis:?} normal)   ({force}) N"))
-        .on_hover_text(
-            "Integrated raw traction in X, Y, Z order. Check mesh refinement before interpreting this estimate.",
-        );
+    egui::Grid::new("section_forces")
+        .min_col_width(((ui.available_width() - 36.) / 4.).min(120.))
+        .min_row_height(16.)
+        .spacing(vec2(10., 2.))
+        .show(ui, |ui| {
+            ui.strong("Force (N)");
+            for name in AXES {
+                ui.weak(name);
+            }
+            ui.end_row();
+            let mut row = |label: &str, values: V3, help: &str| {
+                ui.label(label).on_hover_text(help);
+                for (component, value) in AXES.into_iter().zip(values) {
+                    ui.monospace(number(value)).on_hover_ui(|ui| {
+                        ui.label(format!("{label} {component}   {value} N"));
+                    });
+                }
+                ui.end_row();
+            };
+            row(
+                &format!("Cut (+{axis:?} normal)"),
+                stress.resultant_n,
+                "Integrated raw traction on the positive normal. Check mesh refinement before interpreting this estimate.",
+            );
+            row(
+                &format!("Nodal (+{axis:?} side)"),
+                free_body.positive_side_nodal_n,
+                "Applied forces plus support reactions at nodes on the positive side. Nodes on the plane count only at the mesh maximum.",
+            );
+            row(
+                "Cut − nodal",
+                free_body.resultant_minus_nodal_n,
+                "Cut force minus the nodal sum, before rounding. Crossing loads and supports split by node. Coarse meshes can split face loads and gravity unevenly.",
+            );
+        });
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Plane sections of the undeformed Tet4 mesh. All stresses are raw element values.
-use crate::{von_mises, Mesh, Sum, Tensor, V3};
+use crate::{von_mises, Mesh, Solution, Sum, Tensor, V3};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
@@ -55,11 +55,21 @@ pub struct Stress {
 }
 
 #[derive(Debug)]
+pub struct FreeBody {
+    /// Applied forces plus support reactions at positive-side nodes, in global XYZ.
+    pub positive_side_nodal_n: V3,
+    /// Integrated traction on the positive normal minus the nodal sum, in global XYZ.
+    pub resultant_minus_nodal_n: V3,
+}
+
+#[derive(Debug)]
 pub struct Section {
     pub area_mm2: f64,
     pub element_count: usize,
     pub triangle_count: usize,
     pub stress: Option<Stress>,
+    /// Only available from [`cut_solved`], which also has the applied nodal forces.
+    pub free_body: Option<FreeBody>,
 }
 
 /// Cut a validated mesh, optionally with `Solution::stress` from the same mesh.
@@ -73,6 +83,45 @@ pub struct Section {
 pub fn cut(
     mesh: &Mesh,
     stress: Option<&[Tensor]>,
+    axis: Axis,
+    at_mm: f64,
+    emit: impl FnMut(Triangle),
+) -> Result<Section> {
+    cut_fields(mesh, stress, None, axis, at_mm, emit)
+}
+
+/// As [`cut`], with a discrete free-body comparison. Pass the full
+/// `Boundary::forces` (including loads at supports) from the same validated solve.
+/// Count nodes strictly above the plane, including on-plane nodes only at
+/// the mesh maximum, just as for the cut's element ownership rule.
+/// A load or restraint crossing the plane is split by node, without clipping
+/// surface or body loads to the part of each element above the plane.
+pub fn cut_solved(
+    mesh: &Mesh,
+    solution: &Solution,
+    applied: &[V3],
+    axis: Axis,
+    at_mm: f64,
+    emit: impl FnMut(Triangle),
+) -> Result<Section> {
+    ensure!(
+        applied.len() == mesh.nodes.len() && solution.reactions.len() == mesh.nodes.len(),
+        "section needs one applied force and reaction per node of the same mesh"
+    );
+    cut_fields(
+        mesh,
+        Some(&solution.stress),
+        Some((applied, &solution.reactions)),
+        axis,
+        at_mm,
+        emit,
+    )
+}
+
+fn cut_fields(
+    mesh: &Mesh,
+    stress: Option<&[Tensor]>,
+    nodal: Option<(&[V3], &[V3])>,
     axis: Axis,
     at_mm: f64,
     mut emit: impl FnMut(Triangle),
@@ -100,6 +149,7 @@ pub fn cut(
         "{axis:?} = {at_mm} mm is outside the mesh range [{lo}, {hi}] mm"
     );
     let upper = at_mm == hi;
+    let positive = |p: &V3| p[k] > at_mm || (upper && p[k] == at_mm);
     let mut area = Sum::default();
     let mut weighted = Sum::default();
     let mut force = [Sum::default(); 3];
@@ -112,10 +162,7 @@ pub fn cut(
             tet.iter().all(|&n| (n as usize) < mesh.nodes.len()),
             "element {element_id} references a missing node"
         );
-        let above = tet.map(|n| {
-            let x = mesh.nodes[n as usize][k];
-            x > at_mm || (upper && x == at_mm)
-        });
+        let above = tet.map(|n| positive(&mesh.nodes[n as usize]));
         if above == [above[0]; 4] {
             continue;
         }
@@ -189,10 +236,35 @@ pub fn cut(
         area.value.is_finite() && mean.is_finite() && resultant_n.iter().all(|x| x.is_finite()),
         "section integrals are out of range"
     );
+    let free_body = if let Some((applied, reactions)) = nodal {
+        let mut net = [Sum::default(); 3];
+        for (i, node) in mesh.nodes.iter().enumerate() {
+            if positive(node) {
+                // Cancel loads carried directly at supports before accumulating.
+                for d in 0..3 {
+                    net[d].add(applied[i][d] + reactions[i][d]);
+                }
+            }
+        }
+        let positive_side_nodal_n = net.map(|s| s.value);
+        let resultant_minus_nodal_n: V3 =
+            std::array::from_fn(|d| resultant_n[d] - positive_side_nodal_n[d]);
+        ensure!(
+            resultant_minus_nodal_n.iter().all(|x| x.is_finite()),
+            "section force comparison is out of range"
+        );
+        Some(FreeBody {
+            positive_side_nodal_n,
+            resultant_minus_nodal_n,
+        })
+    } else {
+        None
+    };
     Ok(Section {
         area_mm2: area.value,
         element_count,
         triangle_count,
+        free_body,
         stress: extremes.map(|(min, max)| Stress {
             mean_von_mises_mpa: mean,
             min,

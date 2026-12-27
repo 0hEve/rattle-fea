@@ -1,7 +1,7 @@
 use super::*;
 use crate::viewport::{Field, Viewport};
 use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape, TextureId};
-use rattle_core::{build_mesh, solve, Cancel, Mesh, Study};
+use rattle_core::{build_mesh, solve, Cancel, Load, Mesh, Study};
 
 #[test]
 fn raster_samples_retain_holes_and_omit_the_quad_diagonal() {
@@ -140,6 +140,15 @@ fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_change
     ui.click("Section inspector");
     ui.frame(vec![]);
     assert!(ui.display().section.stress.is_none());
+    assert!(ui.display().section.free_body.is_none());
+    assert!(ui
+        .viewport
+        .section
+        .state
+        .as_ref()
+        .unwrap()
+        .applied
+        .is_empty());
     assert_eq!(ui.display().section.area_mm2, 1000.);
     let first = ui.texture();
     ui.click("X");
@@ -181,12 +190,41 @@ fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_change
         .any(|s| { matches!(&s.shape, Shape::Text(t) if t.galley.text() == "52.375 mm") }));
     ui.solution = Some(solve(&ui.mesh, &ui.study, &Cancel::new(false), &|_, _| {}).unwrap());
     ui.generation += 1;
-    ui.frame(vec![]);
+    let solved = ui.frame(vec![]);
+    for label in [
+        "Force (N)",
+        "Cut (+X normal)",
+        "Nodal (+X side)",
+        "Cut − nodal",
+    ] {
+        assert!(
+            solved
+                .shapes
+                .iter()
+                .any(|s| { matches!(&s.shape, Shape::Text(t) if t.galley.text() == label) }),
+            "missing {label}"
+        );
+    }
     assert_ne!(ui.texture(), typed);
     let stress = ui.display().section.stress.as_ref().unwrap();
     assert_eq!(stress.max.xyz_mm[0], 52.375);
     assert!((stress.resultant_n[0] - 1000.).abs() < 1e-5);
     assert!((stress.mean_von_mises_mpa - 10.).abs() < 1e-6);
+    let comparison = ui.display().section.free_body.as_ref().unwrap();
+    assert!((comparison.positive_side_nodal_n[0] - 1000.).abs() < 1e-8);
+    assert!(comparison.resultant_minus_nodal_n[0].abs() < 1e-5);
+
+    // Same geometry and plane, new solved load. Never reuse the bar's forces.
+    ui.study.loads = vec![Load::Force {
+        face: "x+".into(),
+        total_n: [0., -500., 0.],
+    }];
+    ui.solution = Some(solve(&ui.mesh, &ui.study, &Cancel::new(false), &|_, _| {}).unwrap());
+    ui.generation += 1;
+    ui.frame(vec![]);
+    let comparison = ui.display().section.free_body.as_ref().unwrap();
+    assert_eq!(comparison.positive_side_nodal_n[0], 0.);
+    assert!((comparison.positive_side_nodal_n[1] + 500.).abs() < 1e-8);
     ui.viewport.section.open = false;
     ui.frame(vec![]);
     assert!(ui.viewport.section.state.is_none());
@@ -211,7 +249,7 @@ fn large_cut_replays_without_gaps_and_keeps_a_bounded_pick_buffer() {
         outline: false,
         markers: false,
     };
-    let view = Display::new(&Context::default(), &scene, Axis::Z, 8.25).unwrap();
+    let view = Display::new(&Context::default(), &scene, &[], Axis::Z, 8.25).unwrap();
     assert_eq!(view.section.triangle_count, 8 * 199 * 199);
     assert!(view.samples.owners.len() <= 1024 * 1024);
     assert!(!view.samples.owners.contains(&EMPTY));
