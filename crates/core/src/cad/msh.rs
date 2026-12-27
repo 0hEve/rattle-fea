@@ -47,10 +47,14 @@ pub(super) fn read(
     expect(r, "$EndMeshFormat")?;
     expect(r, "$Nodes")?;
     let count: usize = line(r)?.trim().parse().context("Invalid Gmsh node count")?;
-    ensure!(
-        count <= max_nodes,
-        "Gmsh produced {count} nodes, exceeding max_nodes={max_nodes}. Increase size_mm"
-    );
+    if count > max_nodes {
+        return Err(crate::mesh::NodeLimit {
+            stage: "volume",
+            max_nodes,
+            observed_nodes: Some(count),
+        }
+        .into());
+    }
     ensure!(count >= 4, "Gmsh produced too few nodes for a solid");
     let mut mesh = Mesh {
         nodes: vec![[f64::NAN; 3]; count],

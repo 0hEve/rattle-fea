@@ -35,6 +35,12 @@ impl Model {
         let geometry = source.map(|s| s.geometry(&study.geometry));
         let geometry = geometry.as_ref().unwrap_or(&study.geometry);
         let mesh = core::build_mesh(geometry, &study.mesh).map_err(|error| {
+            if let Some(limit) = error.downcast_ref::<core::mesh::NodeLimit>() {
+                return Failure::new("mesh_error", limit.message(), limit.hint())
+                    .with("stage", limit.stage)
+                    .with("max_nodes", limit.max_nodes)
+                    .with("observed_nodes", limit.observed_nodes);
+            }
             Failure::new(
                 "mesh_error",
                 format!("{error:#}"),

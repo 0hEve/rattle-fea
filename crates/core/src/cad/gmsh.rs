@@ -156,7 +156,8 @@ If (volume <= 0 || area <= 0)
   Error("Expected one closed solid with positive volume and surface area");
 EndIf
 If (volume > 4 * limit * h^3 || area > 8 * limit * h^2)
-  Error("Requested size is too fine for max_nodes=%g. Increase size_mm or check the units.", limit);
+  Printf("preflight") > "node-limit.txt";
+  Error("Requested size is too fine for max_nodes=%.0f. Increase size_mm or check the units.", limit);
 EndIf
 bb() = BoundingBox Volume{{volumes(0)}};
 span = Min(bb(3)-bb(0), Min(bb(4)-bb(1), bb(5)-bb(2)));
@@ -173,11 +174,13 @@ Mesh.Renumber = 1;
 Mesh.SaveAll = 1;
 {fields}Mesh 2;
 If (Mesh.NbNodes > limit)
-  Error("Surface mesh exceeds max_nodes=%g. Increase size_mm or min_size_mm.", limit);
+  Printf("surface %.0f", Mesh.NbNodes) > "node-limit.txt";
+  Error("Surface mesh exceeds max_nodes=%.0f. Increase size_mm or min_size_mm.", limit);
 EndIf
 Mesh 3;
 If (Mesh.NbNodes > limit)
-  Error("Volume mesh has %g nodes, exceeds max_nodes=%g. Increase size_mm or min_size_mm.", Mesh.NbNodes, limit);
+  Printf("volume %.0f", Mesh.NbNodes) > "node-limit.txt";
+  Error("Volume mesh has %.0f nodes, exceeds max_nodes=%.0f. Increase size_mm or min_size_mm.", Mesh.NbNodes, limit);
 EndIf
 Save "solid.msh";
 "#,
@@ -270,12 +273,31 @@ pub(super) fn run(
     if !status.success()
         && matches!(source, Source::Stl { .. })
         && diagnostics.to_ascii_lowercase().contains("parametriz")
+        && !work.join("node-limit.txt").exists()
     {
         (status, diagnostics) = execute(&gmsh, work, script(source, settings, fields, true))?;
         warnings.push(
             "Gmsh had to split curved STL patches. Inspect all face IDs before applying loads."
                 .into(),
         );
+    }
+    // Gmsh's normal diagnostic log is length-limited and may be full of
+    // unrelated warnings. Read the exact count from our private job directory.
+    if let Ok(record) = fs::read_to_string(work.join("node-limit.txt")) {
+        let (stage, observed_nodes) = match record.split_whitespace().collect::<Vec<_>>().as_slice()
+        {
+            ["preflight"] => ("preflight", None),
+            ["face_sizes"] => ("face_sizes", None),
+            ["surface", n] => ("surface", Some(n.parse()?)),
+            ["volume", n] => ("volume", Some(n.parse()?)),
+            _ => bail!("Invalid Gmsh node limit record"),
+        };
+        return Err(crate::mesh::NodeLimit {
+            stage,
+            max_nodes: settings.max_nodes,
+            observed_nodes,
+        }
+        .into());
     }
     ensure!(
         status.success() && !diagnostics.lines().any(|l| l.starts_with("Error") || l.contains("ERR StepFile")),

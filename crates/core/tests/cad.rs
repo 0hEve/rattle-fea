@@ -373,14 +373,29 @@ fn rejects_open_step_multiple_solids_and_excess_nodes() {
         ),
         "found 2",
     );
-    error(
-        &step("bar.step"),
-        &MeshSettings {
-            max_nodes: 100,
-            ..settings
-        },
-        "max_nodes=100",
-    );
+    // At 2.5 mm the surface uses about 870 nodes and the volume about 1100.
+    // Changing the cap should stop at the right stage on either Gmsh version.
+    for (max_nodes, stage) in [(20, "preflight"), (200, "surface"), (980, "volume")] {
+        let err = build_mesh(
+            &step("bar.step"),
+            &MeshSettings {
+                max_nodes,
+                size_mm: 2.5,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        let limit = err
+            .downcast_ref::<rattle_core::mesh::NodeLimit>()
+            .expect("node limit");
+        assert_eq!(limit.stage, stage);
+        assert_eq!(limit.max_nodes, max_nodes);
+        assert_eq!(limit.observed_nodes.is_none(), stage == "preflight");
+        if let Some(count) = limit.observed_nodes {
+            assert!(count > max_nodes);
+            assert!(err.to_string().contains(&count.to_string()));
+        }
+    }
 }
 
 #[test]

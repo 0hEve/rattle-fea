@@ -230,6 +230,11 @@ commit. The default is to commit.
   clears previous divisions. Use `null` to clear `divisions` or `min_size_mm`.
   [CAD sizing](cad.md) also supports `curvature_samples`, `feature_angle_deg`
   and `optimize`. Each mesh is capped at `max_nodes`, at most 1,000,000.
+  When a request exceeds the cap, `mesh_error` reports `stage`, `max_nodes`
+  and `observed_nodes`. Counts are exact for `block`, `surface` or `volume`.
+  Preflight checks (`preflight`, `face_sizes`) return a null count because
+  the mesh does not yet exist. Use the hint to adjust spacing and retry the
+  same revision. A failed edit leaves the previous mesh intact.
 - On STEP and STL, `study_open` and `study_edit` accept [local sizes](local-sizing.md)
   for up to 32 distinct faces. For example, add
   `"face_sizes":[{"face":"step:7","size_mm":0.5,"distance_mm":4}]` to `mesh`
