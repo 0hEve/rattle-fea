@@ -1,6 +1,10 @@
 use super::*;
 use std::path::Path;
 
+fn convert(file: File, scale: f64, output: File) -> Result<(f64, f64)> {
+    super::convert(file, scale, output, false)
+}
+
 // Two bottom triangles, a four-triangle roof and four rectangular sides.
 // The shell stays connected, consistently wound and watertight as the apex
 // moves through the bottom. Remeshing can erase this small penetration.
@@ -214,7 +218,7 @@ fn dense_subdivided_cube() {
             }
         }
         drop(skin.vertices);
-        check_shell(&skin.triangles).unwrap();
+        check_shell(&skin.triangles, None).unwrap();
         let time_check = |nodes: &[V3]| {
             let start = std::time::Instant::now();
             intersections::check_vertex_rings(nodes, &skin.triangles).unwrap();
