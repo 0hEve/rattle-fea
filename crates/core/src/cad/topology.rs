@@ -1,5 +1,5 @@
 //! Incidence checks on the input STL shell and the generated volume mesh.
-use crate::{Mesh, V3};
+use crate::{Facet, Mesh, V3};
 use anyhow::{ensure, Result};
 use robust::{orient3d, Coord3D};
 
@@ -177,7 +177,8 @@ pub(super) fn attach(mesh: &mut Mesh) -> Result<()> {
             .chain(facets.iter().map(|f| f.nodes))
     };
     let lowest = |[a, b, c]: [u32; 3]| a.min(b).min(c) as usize;
-    let mut offsets = vec![0usize; mesh.nodes.len() + 1];
+    // The total side count above bounds every prefix sum.
+    let mut offsets = vec![0u32; mesh.nodes.len() + 1];
     for nodes in all() {
         offsets[lowest(nodes)] += 1;
     }
@@ -188,19 +189,61 @@ pub(super) fn attach(mesh: &mut Mesh) -> Result<()> {
     for (id, nodes) in all().enumerate() {
         let start = &mut offsets[lowest(nodes)];
         *start -= 1;
-        indices[*start] = id as u32;
+        indices[*start as usize] = id as u32;
     }
 
+    pair_sides(tets, facets, &offsets, &mut indices)?;
+    drop(offsets);
     let mut parts = Components::new(tets.len());
+    let (pairs, remainder) = indices.as_chunks::<2>();
+    debug_assert!(remainder.is_empty());
+    for &[a, b] in pairs {
+        if b < boundary as u32 {
+            parts.join(a / 4, b / 4);
+        } else {
+            let facet = &mut facets[b as usize - boundary];
+            facet.owner = a / 4;
+            facet.nodes = sides(tets[facet.owner as usize])[a as usize % 4];
+        }
+    }
+    ensure!(
+        parts.connected(),
+        "Gmsh produced multiple disconnected bodies. Export one solid"
+    );
+    Ok(())
+}
+
+// Each lowest-node bucket contains whole faces. Validate and pair the sides
+// in place, leaving just the connectivity and owner updates for a serial pass.
+fn pair_sides(
+    tets: &[[u32; 4]],
+    facets: &[Facet],
+    offsets: &[u32],
+    indices: &mut [u32],
+) -> Result<()> {
+    // Offsets are global even when the slice covers only one part of the mesh.
+    let position = |offset: u32| (offset - offsets[0]) as usize;
+    if indices.len() > 64 * 1024 && offsets.len() > 2 {
+        let mid = offsets.len() / 2;
+        let (left, right) = indices.split_at_mut(position(offsets[mid]));
+        let (a, b) = rayon::join(
+            || pair_sides(tets, facets, &offsets[..=mid], left),
+            || pair_sides(tets, facets, &offsets[mid..], right),
+        );
+        // Preserve the first failure in node order, regardless of scheduling.
+        return a.and(b);
+    }
+
+    let boundary = (tets.len() * 4) as u32;
     let mut local = Vec::new();
     for span in offsets.windows(2) {
         local.clear();
-        for &id in &indices[span[0]..span[1]] {
-            let i = id as usize;
-            let [a, b, c] = if i < boundary {
-                sides(tets[i / 4])[i % 4]
+        let bucket = &mut indices[position(span[0])..position(span[1])];
+        for &id in bucket.iter() {
+            let [a, b, c] = if id < boundary {
+                sides(tets[id as usize / 4])[id as usize % 4]
             } else {
-                facets[i - boundary].nodes
+                facets[(id - boundary) as usize].nodes
             };
             // Rotate, preserving the orientation, so the first node is implicit.
             let (u, v) = if a < b && a < c {
@@ -210,10 +253,12 @@ pub(super) fn attach(mesh: &mut Mesh) -> Result<()> {
             } else {
                 (a, b)
             };
-            local.push(([u.min(v), u.max(v)], i, u < v));
+            // The two full node IDs form a single sortable key.
+            let key = (u64::from(u.min(v)) << 32) | u64::from(u.max(v));
+            local.push((key, id, u < v));
         }
         local.sort_unstable_by_key(|entry| entry.0);
-        for pair in local.chunk_by(|a, b| a.0 == b.0) {
+        for (i, pair) in local.chunk_by(|a, b| a.0 == b.0).enumerate() {
             ensure!(pair.len() == 2, "Incomplete or non-manifold Gmsh boundary. Expected exactly two records per mesh face, got {}", pair.len());
             let (a, b) = (pair[0].1.min(pair[1].1), pair[0].1.max(pair[1].1));
             ensure!(
@@ -225,17 +270,44 @@ pub(super) fn attach(mesh: &mut Mesh) -> Result<()> {
                     pair[0].2 != pair[1].2,
                     "Overlapping tetrahedra on the same side of an interior face"
                 );
-                parts.join((a / 4) as u32, (b / 4) as u32);
-            } else {
-                let facet = &mut facets[b - boundary];
-                facet.owner = (a / 4) as u32;
-                facet.nodes = sides(tets[a / 4])[a % 4];
             }
+            bucket[2 * i] = a;
+            bucket[2 * i + 1] = b;
         }
     }
-    ensure!(
-        parts.connected(),
-        "Gmsh produced multiple disconnected bodies. Export one solid"
-    );
     Ok(())
+}
+
+#[test]
+fn rejects_bodies_touching_at_an_edge_or_invalid_face_pairs() {
+    let a = [0, 1, 2, 3];
+    let b = [0, 1, 4, 5];
+    let facet = |nodes| Facet {
+        nodes,
+        owner: u32::MAX,
+        face: 0,
+    };
+    let mut mesh = Mesh {
+        nodes: vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [0., -1., 0.],
+            [0., 0., -1.],
+        ],
+        tets: vec![a, b],
+        facets: [a, b].into_iter().flat_map(sides).map(facet).collect(),
+        ..Mesh::default()
+    };
+    let error = |mesh: &mut Mesh| attach(mesh).unwrap_err().to_string();
+    assert!(error(&mut mesh).contains("disconnected bodies"));
+
+    // Two copies of a surface with no matching tetrahedron still form a pair.
+    mesh.facets.extend([facet([0, 2, 4]); 2]);
+    assert!(error(&mut mesh).contains("no incident tetrahedron"));
+
+    mesh.tets = vec![a, a];
+    mesh.facets.clear();
+    assert!(error(&mut mesh).contains("Overlapping tetrahedra"));
 }
