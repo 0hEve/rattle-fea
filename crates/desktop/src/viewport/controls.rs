@@ -27,7 +27,13 @@ pub(super) fn background(painter: &Painter, rect: Rect) {
     painter.add(mesh);
 }
 
-pub(super) fn navigation(ui: &mut Ui, p: &Painter, rect: Rect, camera: &mut Camera) -> bool {
+pub(super) fn navigation(
+    ui: &mut Ui,
+    p: &Painter,
+    rect: Rect,
+    camera: &mut Camera,
+    section_open: &mut bool,
+) -> bool {
     if ui.rect_contains_pointer(rect) && !ui.ctx().wants_keyboard_input() {
         ui.input_mut(|input| {
             if input.consume_key(egui::Modifiers::NONE, Key::F) {
@@ -40,7 +46,7 @@ pub(super) fn navigation(ui: &mut Ui, p: &Painter, rect: Rect, camera: &mut Came
     }
     let mut blocked = false;
     if rect.width() >= 190. && rect.height() >= 100. {
-        blocked |= toolbar(ui, p, rect, camera);
+        blocked |= toolbar(ui, p, rect, camera, section_open);
     }
     if rect.width() >= 320. && rect.height() >= 220. {
         blocked |= cube(ui, p, rect, camera);
@@ -51,7 +57,7 @@ pub(super) fn navigation(ui: &mut Ui, p: &Painter, rect: Rect, camera: &mut Came
     blocked
 }
 
-fn toolbar(ui: &Ui, p: &Painter, rect: Rect, camera: &mut Camera) -> bool {
+fn toolbar(ui: &Ui, p: &Painter, rect: Rect, camera: &mut Camera, section_open: &mut bool) -> bool {
     let bar = Rect::from_center_size(rect.center_bottom() - vec2(0., 33.), vec2(185., 33.));
     p.rect_filled(
         bar.translate(vec2(0., 2.)),
@@ -129,6 +135,14 @@ fn toolbar(ui: &Ui, p: &Painter, rect: Rect, camera: &mut Camera) -> bool {
                 camera.snap(preset);
                 ui.close();
             }
+        }
+        ui.separator();
+        if ui
+            .selectable_label(*section_open, "Section inspector")
+            .clicked()
+        {
+            *section_open = !*section_open;
+            ui.close();
         }
     });
     let c = help.rect.center();
