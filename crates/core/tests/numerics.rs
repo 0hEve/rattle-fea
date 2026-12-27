@@ -1,6 +1,6 @@
 use rattle_core::kernel::{block, gradients, internal_forces, lame, strain, stress, von_mises};
 use rattle_core::pcg::{self, Operator};
-use rattle_core::{serial, V3};
+use rattle_core::{elastic_strain, principal_stresses, serial, V3};
 use std::cell::Cell;
 
 const SKEW: [V3; 4] = [
@@ -77,7 +77,62 @@ fn constitutive_law_and_von_mises_invariants() {
         let (l, m) = lame(200000.0, nu);
         let e = [0.001, -nu * 0.001, -nu * 0.001, 0.0, 0.0, 0.0];
         near_array(stress(e, l, m), [200., 0., 0., 0., 0., 0.], 1e-12);
+        near_array(
+            elastic_strain([200., 0., 0., 0., 0., 0.], 200000., nu),
+            e,
+            1e-18,
+        );
     }
+}
+
+#[test]
+fn principal_values_include_repeated_roots_compression_and_pure_shear() {
+    assert_eq!(principal_stresses([0.; 6]), [0.; 3]);
+    assert_eq!(principal_stresses([-8., -8., -8., 0., 0., 0.]), [-8.; 3]);
+    assert_eq!(principal_stresses([-8., 2., 6., 0., 0., 0.]), [6., 2., -8.]);
+    for i in 3..6 {
+        let mut shear = [0.; 6];
+        shear[i] = -12.;
+        assert_eq!(principal_stresses(shear), [12., 0., -12.]);
+    }
+    // Rank one, then the same tensor with a hydrostatic shift and reversed sign.
+    near_array(principal_stresses([2.; 6]), [6., 0., 0.], 2e-15);
+    near_array(
+        principal_stresses([3., 3., 3., -2., -2., -2.]),
+        [5., 5., -1.],
+        2e-15,
+    );
+    assert!(principal_stresses([f64::NAN; 6]).iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn rotated_principal_stresses_and_engineering_strain() {
+    // Q diag(90, 18, -27) Qᵀ, where Q has rows (1,2,2), (2,1,-2), (-2,2,-1) / 3.
+    let mixed = [6., 30., 45., 36., -42., -6.];
+    for scale in [1e-200, 1., 1e200] {
+        let p = principal_stresses(mixed.map(|s| s * scale));
+        near_array(p.map(|s| s / scale), [90., 18., -27.], 1e-13);
+    }
+    // A close pair must remain resolved, even when rotated off the diagonal.
+    for split in [1e-10, f64::EPSILON] {
+        assert_eq!(
+            principal_stresses([1., 1., -2., split, 0., 0.]),
+            [1. + split, 1. - split, -2.],
+        );
+    }
+    let strain = elastic_strain(mixed, 1000., 0.25);
+    near_array(
+        strain,
+        [-0.01275, 0.01725, 0.036, 0.09, -0.105, -0.015],
+        1e-16,
+    );
+    let (lambda, mu) = lame(1000., 0.25);
+    near_array(stress(strain, lambda, mu), mixed, 1e-13);
+    let hydrostatic = [1e308, 1e308, 1e308, 0., 0., 0.];
+    assert_eq!(
+        elastic_strain(hydrostatic, 1e308, 0.25),
+        [0.5, 0.5, 0.5, 0., 0., 0.]
+    );
 }
 
 #[test]
@@ -116,6 +171,7 @@ fn affine_field_recovers_all_components_and_conserves_force_moment_and_work() {
     near_array(e, [0.001, -0.006, 0.011, 0.007, 0.017, 0.012], 1e-15);
     let s = stress(e, l, m);
     near_array(s, [3.2, -2.4, 11.2, 2.8, 6.8, 4.8], 1e-13);
+    near_array(elastic_strain(s, 1000., 0.25), e, 1e-15);
     let f = internal_forces(g, s, v);
     let mut force = [0.0; 3];
     let mut moment = [0.0; 3];
@@ -601,6 +657,47 @@ fn serial_rejects_bad_geometry_supports_fields_materials_and_limits() {
     assert!(disconnected
         .solve(&mut [[0.; 3]; 5], &mut [[0.; 3]; 5], &mut s, 1e-8, 10)
         .is_err());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "builds with the pinned native Rattle toolchain on Apple Silicon"]
+fn rattle_inspection() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let main = tmp.path().join("main.rt");
+    std::fs::write(
+        tmp.path().join("kernel.rt"),
+        include_str!("../src/kernel.rt"),
+    )?;
+    std::fs::write(
+        &main,
+        r#"
+mod kernel;
+fn main() -> u8 {
+    let stress = [6.0, 30.0, 45.0, 36.0, -42.0, -6.0];
+    let p = kernel::principal_stresses(stress);
+    let e = kernel::elastic_strain(stress, 1000.0, 0.25);
+    let expected_p = [90.0, 18.0, -27.0];
+    let expected_e = [-0.01275, 0.01725, 0.036, 0.09, -0.105, -0.015];
+    for i in 0..3 {
+        if !p[i].is_finite() || (p[i] - expected_p[i]).abs() > 1e-12 { return 1; }
+    }
+    for i in 0..6 {
+        if !e[i].is_finite() || (e[i] - expected_e[i]).abs() > 1e-15 { return 2; }
+    }
+    if kernel::strain_norm_squared([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]) != 0.5 { return 3; }
+    0
+}
+"#,
+    )?;
+    let status = std::process::Command::new("../../tools/rattle/rattle-mac")
+        .arg(main)
+        .status()?;
+    assert!(
+        status.success(),
+        "Rattle inspection check failed with {status}"
+    );
+    Ok(())
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

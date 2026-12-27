@@ -56,6 +56,7 @@ fn tensile_bar_with_extra_load_applied_directly_on_clamp() {
     near(summary.applied_n[0], 1200., 1e-9);
     near(summary.reaction_n[0], -1200., 1e-6);
     near(summary.strain_energy_n_mm, 2.5, 1e-8);
+    assert!(!summary.warnings.iter().any(|w| w.contains("small-strain")));
     for (x, r) in m.nodes.iter().zip(solution.reactions) {
         if x[0] > 0. {
             assert_eq!(r, [0.; 3]);
@@ -113,8 +114,8 @@ fn triaxial_patch_with_partial_supports_on_regular_and_perturbed_nodes() {
                 near(stress[a + 3], 0., 1e-6);
             }
         }
-        for a in 0..3 {
-            near(answer.summary.imbalance_n[a], 0., 1e-6);
+        for force in answer.summary.imbalance_n {
+            near(force, 0., 1e-6);
         }
     }
 }
@@ -141,6 +142,11 @@ fn structured_and_unstructured_bending_agree_including_support_moment() {
         near(*x, *y, 1e-5);
     }
     for answer in [&a, &b] {
+        assert!(!answer
+            .summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("small-strain")));
         near(answer.summary.reaction_n[2], 100., 1e-6);
         let my: f64 = mesh
             .nodes
@@ -149,6 +155,148 @@ fn structured_and_unstructured_bending_agree_including_support_moment() {
             .map(|(p, r)| p[2] * r[0] - p[0] * r[2])
             .sum();
         near(my, -6000., 1e-4);
+        near(answer.summary.applied_moment_n_mm[1], 6000., 1e-9);
+        near(answer.summary.reaction_moment_n_mm[1], my, 1e-9);
+        near(answer.summary.imbalance_moment_n_mm[1], 0., 1e-4);
+    }
+}
+
+#[test]
+fn moments_use_the_reported_origin_and_retain_a_pure_couple() {
+    let (mut study, mut mesh) = block([60., 12., 8.], [15, 3, 2]);
+    mesh.grid = None;
+    let offset = [1e6, -2e6, 3e6];
+    for p in &mut mesh.nodes {
+        for i in 0..3 {
+            p[i] += offset[i];
+        }
+    }
+    study.loads = vec![Load::Force {
+        face: "x+".into(),
+        total_n: [0., 50., -100.],
+    }];
+    // The loaded face centre is (60, 6, 4) relative to node 0. Adding the
+    // opposite force at the clamp cancels the resultant and the X moment.
+    for couple in [false, true] {
+        if couple {
+            study.loads.push(Load::Force {
+                face: "x-".into(),
+                total_n: [0., -50., 100.],
+            });
+        }
+        let summary = run(&mesh, &study).summary;
+        assert_eq!(summary.moment_origin_mm, offset);
+        let force = if couple { [0.; 3] } else { [0., 50., -100.] };
+        let moment = [if couple { 0. } else { -800. }, 6000., 3000.];
+        for i in 0..3 {
+            near(summary.applied_n[i], force[i], 1e-10);
+            near(summary.reaction_n[i], -force[i], 1e-6);
+            near(summary.applied_moment_n_mm[i], moment[i], 1e-9);
+            near(summary.reaction_moment_n_mm[i], -moment[i], 1e-4);
+            near(summary.imbalance_moment_n_mm[i], 0., 1e-4);
+        }
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["moment_origin_mm"], serde_json::json!(offset));
+        assert_eq!(
+            json["applied_moment_n_mm"],
+            serde_json::json!(summary.applied_moment_n_mm)
+        );
+        assert_eq!(
+            json["reaction_moment_n_mm"],
+            serde_json::json!(summary.reaction_moment_n_mm)
+        );
+        assert_eq!(
+            json["imbalance_moment_n_mm"],
+            serde_json::json!(summary.imbalance_moment_n_mm)
+        );
+    }
+}
+
+#[test]
+fn yield_ratio_uses_the_raw_peak_and_only_warns_above_reference_yield() {
+    let (mut study, mesh) = block([8., 4., 4.], [4, 2, 2]);
+    study.material.poisson = 0.;
+    study.loads = vec![Load::Force {
+        face: "x+".into(),
+        total_n: [160., 0., 0.],
+    }];
+    study.material.yield_mpa = None;
+    let baseline = run(&mesh, &study).summary;
+    near(baseline.max_von_mises_mpa, 10., 1e-7);
+    assert_eq!(baseline.yield_ratio, None);
+    assert_eq!(
+        serde_json::to_value(&baseline).unwrap().get("yield_ratio"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(!baseline.warnings.iter().any(|w| w.contains("yield")));
+    for reference in [20., baseline.max_von_mises_mpa, 5.] {
+        study.material.yield_mpa = Some(reference);
+        let summary = run(&mesh, &study).summary;
+        let ratio = baseline.max_von_mises_mpa / reference;
+        assert_eq!(summary.yield_ratio, Some(ratio));
+        assert_eq!(
+            serde_json::to_value(&summary).unwrap()["yield_ratio"],
+            ratio
+        );
+        let warning = summary.warnings.iter().find(|w| w.contains("yield"));
+        assert_eq!(warning.is_some(), ratio > 1.);
+        if let Some(message) = warning {
+            assert!(message.contains("5.0 MPa") && message.contains("permanent deformation"));
+        }
+    }
+    // Even an unrepresentable reference ratio must not discard a valid solve.
+    study.material.yield_mpa = Some(f64::MIN_POSITIVE);
+    let extreme = run(&mesh, &study).summary;
+    assert_eq!(extreme.yield_ratio, None);
+    assert!(extreme.warnings.iter().any(|w| w.contains("numeric range")));
+}
+
+#[test]
+fn thin_block_warns_on_local_compression_despite_small_overall_motion() {
+    let (mut study, mesh) = block([60., 6., 1.], [60, 6, 3]);
+    study.constraints[0].face = "z-".into();
+    study.material.young_mpa = 10.;
+    study.material.poisson = 0.;
+    study.material.yield_mpa = None;
+    study.loads = vec![Load::Pressure {
+        face: "z+".into(),
+        mpa: 12.,
+    }];
+    let solution = run(&mesh, &study);
+    near(solution.summary.max_displacement_mm, 1.2, 1e-8);
+    near(solution.displacement.last().unwrap()[2], -1.2, 1e-8);
+    let warnings = &solution.summary.warnings;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("120.000% at element ") && warnings[0].contains("small-strain"));
+}
+
+#[test]
+fn strain_warning_uses_tensor_shear_in_the_frobenius_norm() {
+    let (mut study, mesh) = block([4., 4., 8.], [4, 4, 8]);
+    study.material.young_mpa = 10.;
+    study.material.poisson = 0.;
+    study.material.yield_mpa = None;
+    // The side supports carry complementary shear for u_y = γxy x.
+    study
+        .constraints
+        .extend(["y-", "y+"].map(|face| Constraint {
+            face: face.into(),
+            lock: [true, false, false],
+        }));
+    // G = 5 MPa. The norm is γxy / sqrt(2).
+    for (gamma, warn) in [(0.06, false), (0.08, true)] {
+        study.loads = vec![Load::Force {
+            face: "x+".into(),
+            total_n: [0., gamma * 5. * 32., 0.],
+        }];
+        let result = run(&mesh, &study);
+        near(result.stress[0][3], gamma * 5., 1e-8);
+        let warning = result
+            .summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("small-strain"));
+        assert_eq!(warning, warn);
     }
 }
 

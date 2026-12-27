@@ -19,9 +19,6 @@ impl Sum {
     }
 }
 
-pub type V3 = [f64; 3];
-/// Symmetric stress tensor, xx yy zz xy yz zx.
-pub type Tensor = [f64; 6];
 pub const MAX_NODES: usize = 1_000_000;
 pub type Progress<'a> = dyn Fn(usize, f64) + Send + Sync + 'a;
 
@@ -203,9 +200,16 @@ pub struct Summary {
     pub max_displacement_node: usize,
     pub max_von_mises_mpa: f64,
     pub max_von_mises_element: usize,
+    /// Peak raw von Mises stress divided by the optional reference yield strength.
+    pub yield_ratio: Option<f64>,
     pub applied_n: V3,
     pub reaction_n: V3,
     pub imbalance_n: V3,
+    /// Undeformed position of node 0. All moments use (position - origin) × force.
+    pub moment_origin_mm: V3,
+    pub applied_moment_n_mm: V3,
+    pub reaction_moment_n_mm: V3,
+    pub imbalance_moment_n_mm: V3,
     pub strain_energy_n_mm: f64,
     pub warnings: Vec<String>,
 }
@@ -233,7 +237,7 @@ pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
 pub use export::{write_elements_csv, write_nodes_csv, write_vtu};
-pub use kernel::von_mises;
+pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use mesh::{build_mesh, mesh_stats};
 pub use solve::solve;
 
