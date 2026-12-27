@@ -274,6 +274,10 @@ pub fn solve(
         max_displacement_node,
         max_von_mises_mpa,
         max_von_mises_element,
+        max_von_mises_restrained_vertices: mesh.tets[max_von_mises_element]
+            .into_iter()
+            .filter(|&node| fixed[node as usize].contains(&true))
+            .count(),
         yield_ratio,
         applied_n,
         reaction_n,

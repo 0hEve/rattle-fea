@@ -228,9 +228,14 @@ impl UiTest {
     }
 
     fn click_n(&mut self, text: &str, occurrence: usize) {
+        let pos = self.text_pos(text, occurrence);
+        self.click_pos(pos);
+    }
+
+    fn text_pos(&mut self, text: &str, occurrence: usize) -> Pos2 {
         self.frame(vec![]);
         let output = self.frame(vec![]);
-        let pos = output
+        output
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
@@ -240,8 +245,7 @@ impl UiTest {
                 _ => None,
             })
             .nth(occurrence)
-            .unwrap_or_else(|| panic!("missing widget {text:?}"));
-        self.click_pos(pos);
+            .unwrap_or_else(|| panic!("missing widget {text:?}"))
     }
 
     fn click_pos(&mut self, pos: Pos2) {
@@ -393,6 +397,42 @@ fn solved_field_and_component_selection_keep_the_same_solution() {
     assert_eq!(ui.app.display.field, Field::PrincipalMin);
     assert!(ui.visible_text().iter().any(|label| label == "Iteration"));
     assert_eq!(ui.app.doc.generation, generation);
+}
+
+#[test]
+fn peak_restraint_cue_leaves_warnings_and_field_selection_available() {
+    let mut ui = UiTest::new();
+    ui.screen = vec2(820., 520.);
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    assert!(!ui
+        .visible_text()
+        .iter()
+        .any(|s| s.ends_with("/4 restrained")));
+
+    ui.app.doc.study.loads = vec![Load::Force {
+        face: "x+".into(),
+        total_n: [100., 0., 0.],
+    }];
+    ui.app.doc.study.material.yield_mpa = Some(0.1);
+    ui.app.doc.inputs_changed();
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    let labels = ui.visible_text();
+    assert!(labels.iter().any(|s| s == "1/4 restrained"));
+    assert!(labels.iter().any(|s| s == "Review warnings (1)"));
+    ui.click("Max displacement");
+    let cue = ui.text_pos("1/4 restrained", 0);
+    ui.frame(vec![Event::PointerMoved(cue)]);
+    ui.time += 1.0;
+    assert!(ui
+        .visible_text()
+        .iter()
+        .any(|s| s.contains("Refine the mesh")));
+    ui.click_pos(cue);
+    assert_eq!(ui.app.display.field, Field::VonMises);
+    ui.click("Review warnings");
+    assert_eq!(ui.app.tab, Tab::Diagnostics);
 }
 
 #[test]

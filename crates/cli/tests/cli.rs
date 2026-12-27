@@ -412,13 +412,13 @@ fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
     let marker = b"<AppendedData encoding=\"raw\">\n_";
     assert!(binary.windows(marker.len()).any(|w| w == marker));
     assert!(binary.ends_with(b"</AppendedData>\n</VTKFile>\n"));
-    assert_eq!(
-        fs::read_to_string(dir.join("nodes.csv"))
-            .unwrap()
-            .lines()
-            .count(),
-        1026
-    );
+    let nodes = fs::read_to_string(dir.join("nodes.csv")).unwrap();
+    let x: Vec<f64> = nodes
+        .lines()
+        .skip(1)
+        .map(|line| line.split(',').nth(1).unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(x.len(), 1025);
     let elements = fs::read_to_string(dir.join("elements.csv")).unwrap();
     assert_eq!(elements.lines().count(), 3841);
     let peak = summary["max_von_mises_element"].as_u64().unwrap() as usize;
@@ -430,6 +430,10 @@ fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
         .map(|s| s.parse().unwrap())
         .collect();
     assert_eq!(row[0], peak as f64);
+    // Any element can win on a uniform bar. Only the x = 0 face is fixed.
+    let restrained = row[1..5].iter().filter(|&&id| x[id as usize] == 0.).count();
+    assert_eq!(summary["max_von_mises_restrained_vertices"], restrained);
+    assert_eq!(summary["warnings"], serde_json::json!([]));
     assert_eq!(
         serde_json::json!(&row[5..8]),
         summary["max_von_mises_centroid_mm"]
