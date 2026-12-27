@@ -66,6 +66,23 @@ The [standalone Rattle solver](../../docs/cli.md#check-the-standalone-rattle-sol
 also reproduced both peaks to the precision shown. To repeat that check on Apple
 Silicon, use `examples/bracket/bracket.json` in the linked `deck` command.
 
+## Check equilibrium independently
+
+With Gmsh, uv and the release CLI above, run the
+[optional check](../../tools/validation/bracket_equilibrium.py) on the demo or
+use `--fine` for the bundled 0.66 mm study.
+
+```sh
+uv run tools/validation/bracket_equilibrium.py --cli target/release/rattle
+uv run tools/validation/bracket_equilibrium.py --cli target/release/rattle --fine
+```
+
+The Python 3.12 script reads a temporary binary VTU with VTK. It locates the two seats and
+the thrust ring by their dimensions and distributes 1,000 N by triangle area.
+NumPy rebuilds every stress tensor from the displacement gradients in batches,
+then checks strain energy, seat reactions and force balance at every node.
+This tests the equations on the exported mesh. It cannot establish mesh convergence.
+
 ## Compare mesh sizes
 
 In the desktop, open the loaded study and choose **Mesh**. Set the target
