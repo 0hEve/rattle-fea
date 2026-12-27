@@ -1,7 +1,7 @@
 //! Lifetimes of the study, its mesh, face selections and derived results.
 use super::jobs::{Job, Meshed, Output, Work};
 use crate::viewport::Pick;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use rattle_core::{Constraint, Geometry, Load, Mesh, MeshSettings, Solution, Study};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,6 +60,7 @@ impl Edit {
             Entry::Support(c) => set(&mut study.constraints, self.index, c, delete),
             Entry::Load(l) => set(&mut study.loads, self.index, l, delete),
         }
+        study.discard_unused_face_checks();
     }
 }
 
@@ -94,7 +95,8 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(study: Study, name: String, path: Option<PathBuf>, generation: u64) -> Self {
+    pub fn new(mut study: Study, name: String, path: Option<PathBuf>, generation: u64) -> Self {
+        study.discard_unused_face_checks();
         Self {
             study,
             name,
@@ -145,12 +147,7 @@ impl Document {
         self.warnings.clear();
         let Some(data) = &self.meshed else { return };
         self.warnings.clone_from(&data.stats.warnings);
-        let supports = self.study.constraints.iter().map(|c| &c.face);
-        let loads = self.study.loads.iter().filter_map(|load| match load {
-            Load::Force { face, .. } | Load::Pressure { face, .. } => Some(face),
-            Load::Gravity { .. } => None,
-        });
-        for id in supports.chain(loads) {
+        for id in self.study.assigned_face_ids() {
             if data.mesh.face_index(id).is_err() {
                 self.warnings.push(format!(
                     "Missing face {id}. Edit or delete the assignment in the model tree."
@@ -167,12 +164,16 @@ impl Document {
     }
 
     pub fn has_face_assignments(&self) -> bool {
-        !self.study.constraints.is_empty()
-            || self
-                .study
-                .loads
-                .iter()
-                .any(|l| !matches!(l, Load::Gravity { .. }))
+        self.study.assigned_face_ids().next().is_some()
+    }
+
+    fn check_assignments(&self) -> Result<()> {
+        if let Some(mesh) = self.mesh() {
+            if let Err(error) = self.study.verify_face_checks(mesh) {
+                bail!("{error} Delete affected entries in Model or use Remesh in the Mesh panel to clear all face assignments.");
+            }
+        }
+        Ok(())
     }
 
     fn clear_solution(&mut self) {
@@ -185,7 +186,7 @@ impl Document {
 
     pub fn inputs_changed(&mut self) {
         self.dirty = true;
-        self.error = None;
+        self.error = self.check_assignments().err().map(|e| format!("{e:#}"));
         self.notice = "Inputs changed. Solve to update results.".into();
         self.clear_solution();
         // Suppress even a completion already queued before this edit.
@@ -219,6 +220,7 @@ impl Document {
         let Some(data) = &self.meshed else {
             return self.start_mesh(OnMesh::Solve);
         };
+        self.check_assignments()?;
         self.start(Work::Solve(data.mesh.clone(), Box::new(self.study.clone())))?;
         self.clear_solution();
         Ok(())
@@ -230,6 +232,7 @@ impl Document {
         if let OnMesh::Remesh(geometry, settings) = next {
             let block = matches!(geometry, Geometry::Block { .. });
             let changed = geometry != self.study.geometry || settings != self.study.mesh;
+            self.study.face_checks.clear();
             // A Gmsh tag can be reused for a different surface, even for the same path.
             if !block && self.has_face_assignments() {
                 self.study.constraints.clear();
@@ -250,6 +253,8 @@ impl Document {
         self.meshed = Some(meshed);
         self.refresh_warnings();
         self.notice.clear();
+        // Keep the new mesh inspectable even when the saved picks are stale.
+        self.check_assignments()?;
         if auto_solve {
             self.solve()?;
         }
@@ -312,6 +317,8 @@ mod tests {
         study.geometry = Geometry::Step {
             path: "part.step".into(),
         };
+        study.capture_face_checks(&mesh).unwrap();
+        assert_eq!(study.face_checks.len(), 3);
         let next = OnMesh::Remesh(study.geometry.clone(), study.mesh.clone());
         let mut doc = Document::new(study, "Part".into(), None, 42);
         doc.selected = Some("x-".into());
@@ -327,6 +334,7 @@ mod tests {
         assert_eq!(doc.generation, 43);
         assert!(doc.selected.is_none() && doc.probe.is_none());
         assert!(doc.study.constraints.is_empty());
+        assert!(doc.study.face_checks.is_empty());
         assert_eq!(doc.study.loads, [gravity]);
         assert!(doc.dirty);
     }

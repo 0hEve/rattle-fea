@@ -298,6 +298,7 @@ pub fn prepare(mesh: &Mesh, study: &Study) -> Result<Boundary> {
         "underconstrained study. Add a support to each solid."
     );
     ensure!(!study.loads.is_empty(), "apply at least one load");
+    study.verify_face_checks(mesh)?;
     let (mut surfaces, gravity) = selections(mesh, study)?;
     let mut bc = Boundary {
         fixed: vec![[false; 3]; mesh.nodes.len()],

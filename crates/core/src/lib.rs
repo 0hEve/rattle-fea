@@ -123,6 +123,9 @@ pub struct Study {
     pub constraints: Vec<Constraint>,
     #[serde(default)]
     pub loads: Vec<Load>,
+    /// Geometry of assigned CAD faces when last confirmed. Older studies have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_checks: Vec<FaceCheck>,
     #[serde(default)]
     pub solver: SolveOptions,
 }
@@ -142,6 +145,7 @@ impl Default for Study {
                 face: "x+".into(),
                 total_n: [0., 0., -500.],
             }],
+            face_checks: Vec::new(),
             solver: SolveOptions::default(),
         }
     }
@@ -242,6 +246,7 @@ pub struct Solution {
 pub mod boundary;
 pub mod cad;
 pub mod export;
+mod face_checks;
 pub mod grid;
 #[path = "kernel.rt"]
 pub mod kernel;
@@ -254,6 +259,7 @@ pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
 pub use export::{write_elements_csv, write_nodes_csv, write_vtu};
+pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use mesh::{build_mesh, mesh_stats};
 pub use solve::solve;
