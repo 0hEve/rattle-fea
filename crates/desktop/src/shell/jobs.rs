@@ -4,7 +4,7 @@ use rattle_core::{Cancel, Geometry, Mesh, MeshSettings, MeshStats, Solution, Stu
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
 pub enum Export {
@@ -47,33 +47,42 @@ pub enum Output {
     File(tempfile::NamedTempFile, PathBuf),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub iteration: usize,
+    pub elapsed: Duration,
+    pub residual: f64,
+}
+
 #[derive(Default)]
 struct Trace {
-    samples: Vec<(usize, f64)>,
+    samples: Vec<Sample>,
     stride: usize,
-    latest: Option<(usize, f64)>,
+    latest: Option<Sample>,
 }
 
 impl Trace {
-    fn record(&mut self, step: usize, residual: f64) {
-        self.latest = Some((step, residual));
+    fn record(&mut self, sample: Sample) {
+        // Keep the endpoint separate so a final equilibrium check replaces
+        // the estimate at the same iteration, even between retained samples.
+        let Some(previous) = self.latest.replace(sample) else {
+            return;
+        };
+        if previous.iteration == sample.iteration {
+            return;
+        }
         if self.samples.len() >= 512 {
             self.stride = self.stride.max(1) * 2;
-            self.samples.retain(|(n, _)| n.is_multiple_of(self.stride));
+            self.samples
+                .retain(|s| s.iteration.is_multiple_of(self.stride));
         }
-        if step.is_multiple_of(self.stride.max(1)) {
-            self.samples.push((step, residual));
+        if previous.iteration.is_multiple_of(self.stride.max(1)) {
+            self.samples.push(previous);
         }
     }
 
-    fn snapshot(&self) -> Vec<(usize, f64)> {
-        let mut points = self.samples.clone();
-        if let Some(last) = self.latest {
-            if points.last() != Some(&last) {
-                points.push(last);
-            }
-        }
-        points
+    fn snapshot(&self) -> Vec<Sample> {
+        self.samples.iter().copied().chain(self.latest).collect()
     }
 }
 
@@ -105,20 +114,36 @@ impl Job {
         std::thread::Builder::new()
             .name(phase.into())
             .spawn(move || {
-                let output = work.run(&cancel, &|iteration, residual| {
-                    // Coalesce updates instead of queuing an event on every solver iteration.
-                    progress.lock().unwrap().record(iteration, residual);
-                });
+                let start = Instant::now();
+                let record = |iteration, residual| {
+                    let elapsed = start.elapsed();
+                    progress.lock().unwrap().record(Sample {
+                        iteration,
+                        elapsed,
+                        residual,
+                    });
+                };
+                let output = work.run(&cancel, &record);
+                if let Ok(Output::Solution(solution)) = &output {
+                    record(
+                        solution.summary.iterations,
+                        solution.summary.relative_residual,
+                    );
+                }
                 let _ = sender.send(output);
             })?;
         Ok(job)
     }
 
     pub fn progress(&self) -> Option<(usize, f64)> {
-        self.progress.lock().unwrap().latest
+        self.progress
+            .lock()
+            .unwrap()
+            .latest
+            .map(|s| (s.iteration, s.residual))
     }
 
-    pub fn history(&self) -> Vec<(usize, f64)> {
+    pub fn history(&self) -> Vec<Sample> {
         self.progress.lock().unwrap().snapshot()
     }
 
@@ -246,14 +271,29 @@ mod tests {
     #[test]
     fn convergence_keeps_first_and_last_samples_without_an_unbounded_queue() {
         let mut trace = Trace::default();
+        let sample = |i: usize| Sample {
+            iteration: i,
+            elapsed: Duration::from_nanos((i as u64 + 1).pow(2)),
+            residual: 1.0 / (i + 1) as f64,
+        };
         for i in 0..50_000 {
-            trace.record(i, 1.0 / (i + 1) as f64);
+            trace.record(sample(i));
         }
-        let trace = trace.snapshot();
-        assert!(trace.len() <= 513);
-        assert!(trace.windows(2).all(|p| p[0].0 < p[1].0));
-        assert_eq!(trace.first(), Some(&(0, 1.0)));
-        assert_eq!(trace.last(), Some(&(49_999, 1.0 / 50_000.0)));
+        let points = trace.snapshot();
+        assert!(points.len() <= 513);
+        assert!(points.windows(2).all(|p| p[0].iteration < p[1].iteration));
+        assert_eq!(points.first(), Some(&sample(0)));
+        assert_eq!(points.last(), Some(&sample(49_999)));
+        assert!(points.iter().all(|p| *p == sample(p.iteration)));
+        let checked = Sample {
+            iteration: 49_999,
+            elapsed: Duration::from_secs(3),
+            residual: 1e-9,
+        };
+        trace.record(checked);
+        let final_points = trace.snapshot();
+        assert_eq!(final_points.len(), points.len());
+        assert_eq!(final_points.last(), Some(&checked));
     }
 
     #[test]

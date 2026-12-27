@@ -346,7 +346,14 @@ fn cantilever_solves_on_startup_then_input_edit_removes_results_and_plot() {
     let summary = &solution.summary;
     assert!(summary.max_displacement_mm > 0.0 && summary.max_von_mises_mpa > 0.0);
     assert!(summary.relative_residual <= app.doc.study.solver.relative_tolerance);
-    assert_eq!(app.doc.convergence.last().unwrap().0, summary.iterations);
+    let points = &app.doc.convergence;
+    let last = points.last().unwrap();
+    assert_eq!(last.iteration, summary.iterations);
+    assert_eq!(last.residual, summary.relative_residual);
+    assert!(last.elapsed.as_secs_f64() >= summary.solve_seconds);
+    assert!(points
+        .windows(2)
+        .all(|p| p[0].iteration < p[1].iteration && p[0].elapsed <= p[1].elapsed));
     assert!(app.display.warp > 1.0 && app.display.warp.is_finite());
     assert!((summary.reaction_n[2] - 500.0).abs() < 1e-4);
     let generation = app.doc.generation;
@@ -367,6 +374,30 @@ fn cantilever_solves_on_startup_then_input_edit_removes_results_and_plot() {
     finish(&mut app.doc).unwrap();
     assert!(app.doc.solution.is_none());
     assert_eq!(app.doc.generation, generation + 1);
+}
+
+#[test]
+fn narrow_results_can_switch_the_convergence_axis_without_resolving() {
+    let mut ui = UiTest::new();
+    ui.screen = vec2(820., 520.);
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    let solution = ui.app.doc.solution.clone().unwrap();
+    let points = ui.app.doc.convergence.clone();
+    let labels = ui.visible_text();
+    assert!(labels.iter().any(|label| label == "Iteration"));
+    assert!(labels.iter().any(|label| label == "Time"));
+    assert_eq!(ui.app.display.convergence_axis, results::Axis::Iteration);
+    ui.click("Time");
+    assert_eq!(ui.app.display.convergence_axis, results::Axis::Time);
+    ui.click("Iteration");
+    assert_eq!(ui.app.display.convergence_axis, results::Axis::Iteration);
+    assert!(ui.app.doc.job.is_none() && !ui.app.doc.dirty);
+    assert!(std::sync::Arc::ptr_eq(
+        &solution,
+        ui.app.doc.solution.as_ref().unwrap()
+    ));
+    assert_eq!(ui.app.doc.convergence, points);
 }
 
 #[test]
