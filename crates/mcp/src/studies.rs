@@ -31,10 +31,12 @@ pub struct Model {
 }
 
 impl Model {
-    fn build(study: &Study, source: Option<&Source>) -> Result<Self> {
+    fn build(study: &Study, source: Option<&Source>, call: &Call) -> Result<Self> {
         let geometry = source.map(|s| s.geometry(&study.geometry));
         let geometry = geometry.as_ref().unwrap_or(&study.geometry);
-        let mesh = core::build_mesh(geometry, &study.mesh).map_err(|error| {
+        let mesh = core::build_mesh_cancellable(geometry, &study.mesh, call.cancel_flag());
+        call.check()?;
+        let mesh = mesh.map_err(|error| {
             if let Some(limit) = error.downcast_ref::<core::mesh::NodeLimit>() {
                 return Failure::new("mesh_error", limit.message(), limit.hint())
                     .with("stage", limit.stage)
@@ -54,6 +56,7 @@ impl Model {
                 "Check element quality and geometry before solving.",
             )
         })?;
+        call.check()?;
         let mut points = vec![0; mesh.faces.len()];
         for facet in &mesh.facets {
             points[facet.face as usize] = facet.nodes[0];
@@ -363,7 +366,7 @@ impl Server {
             file.as_deref().and_then(Path::parent),
         )
         .map_err(Failure::file)?;
-        let model = Arc::new(Model::build(&study, source.as_ref())?);
+        let model = Arc::new(Model::build(&study, source.as_ref(), call)?);
         pending.resolve(&model.mesh, &mut study)?;
         let id = handle("study");
         let current = Arc::new(Snapshot::prepare(id.clone(), 1, study, model, args)?);
@@ -392,7 +395,7 @@ impl Server {
         let model = if study.mesh == old.study.mesh {
             old.model.clone()
         } else {
-            Arc::new(Model::build(&study, project.source.as_ref())?)
+            Arc::new(Model::build(&study, project.source.as_ref(), call)?)
         };
         pending.resolve(&model.mesh, &mut study)?;
         let changed = study != old.study;

@@ -223,8 +223,24 @@ impl Desktop {
     }
 
     fn tick(&mut self, ctx: &Context) {
+        if self.doc.job.as_ref().is_some_and(jobs::Job::cancelling) && self.has_draft() {
+            self.doc.keep_open_study();
+        }
         let result = self.doc.poll();
         match self.report(result) {
+            Some(Change::Restored) => {
+                self.settings = self.doc.study.mesh.clone();
+                self.geometry = self.doc.study.geometry.clone();
+                self.filter.clear();
+                if self.display.auto_warp {
+                    self.display.warp = self.auto_scale();
+                }
+                self.go(if self.doc.solution.is_some() {
+                    Tab::Results
+                } else {
+                    Tab::Study
+                });
+            }
             Some(Change::Meshed) => {
                 self.settings = self.doc.study.mesh.clone();
                 self.geometry = self.doc.study.geometry.clone();

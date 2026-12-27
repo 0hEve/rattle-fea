@@ -1,5 +1,8 @@
 use rattle_core::mesh::describe_faces;
-use rattle_core::{build_mesh, mesh_stats, Facet, Geometry, Mesh, MeshSettings, MAX_NODES, V3};
+use rattle_core::{
+    build_mesh, build_mesh_cancellable, mesh_stats, Cancel, Facet, Geometry, Mesh, MeshSettings,
+    MAX_NODES, V3,
+};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -33,6 +36,21 @@ fn signed_six_volume([a, b, c, d]: [V3; 4]) -> f64 {
     (x[1] * y[2] - x[2] * y[1]) * z[0]
         + (x[2] * y[0] - x[0] * y[2]) * z[1]
         + (x[0] * y[1] - x[1] * y[0]) * z[2]
+}
+
+#[test]
+fn cancelled_build_stops_before_generating_a_block_or_opening_cad() {
+    let cancel = Cancel::new(true);
+    for geometry in [
+        Geometry::Block { size_mm: [1.; 3] },
+        Geometry::Step {
+            path: "missing.step".into(),
+        },
+    ] {
+        let error =
+            build_mesh_cancellable(&geometry, &MeshSettings::default(), &cancel).unwrap_err();
+        assert_eq!(error.to_string(), "Meshing cancelled");
+    }
 }
 
 #[test]

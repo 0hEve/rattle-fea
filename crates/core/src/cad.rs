@@ -6,7 +6,7 @@ mod stl;
 mod topology;
 mod units;
 
-use crate::{mesh, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
+use crate::{mesh, Cancel, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,6 +14,14 @@ use std::io::{BufRead, BufReader};
 
 /// Mesh one STEP solid or one closed, oriented STL shell in millimetres.
 pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
+    import_cancellable(geometry, settings, &Cancel::default())
+}
+
+pub(crate) fn import_cancellable(
+    geometry: &Geometry,
+    settings: &MeshSettings,
+    cancel: &Cancel,
+) -> Result<Mesh> {
     validate(settings)?;
     let (path, kind) = match geometry {
         Geometry::Step { path } => (path, "step"),
@@ -54,6 +62,7 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         .tempdir()
         .context("Cannot create private CAD working directory")?;
     let work = dir.path();
+    mesh::check_cancel(cancel)?;
     // Never merge a supplied path as Gmsh source, even if it has a CAD suffix.
     let mut unit_warning = None;
     let source = if let Geometry::Stl { scale_to_mm, .. } = geometry {
@@ -64,9 +73,12 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
         gmsh::Source::Step
     };
-    let (measures, warnings) = gmsh::run(work, source, settings, &fields)?;
+    mesh::check_cancel(cancel)?;
+    let (measures, warnings) = gmsh::run(work, source, settings, &fields, cancel)?;
+    mesh::check_cancel(cancel)?;
     let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
     let (mut mesh, ids, volume) = msh::read(file, settings.max_nodes, kind)?;
+    mesh::check_cancel(cancel)?;
     if let Some(warning) = unit_warning {
         mesh.warnings.insert(0, warning.into());
     }
