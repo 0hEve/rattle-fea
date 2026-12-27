@@ -50,7 +50,8 @@ jobs:
             libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libxkbcommon-dev libwayland-dev libglu1-mesa libgl1 libgomp1 \
             libx11-6 libxext6 libxinerama1 libxfixes3 libxcursor1 libxft2 \
-            libxrender1 libfontconfig1 zlib1g
+            libxrender1 libfontconfig1 zlib1g libxi6 libxrandr2 libxkbcommon-x11-0 \
+            xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl-mesa0
 
       - name: Install Rust
         run: |
@@ -71,6 +72,43 @@ jobs:
 
       - name: Test the workspace
         run: cargo test --workspace --locked
+
+      - name: Render and check the cantilever stress field
+        timeout-minutes: 5
+        run: |
+          snapshot=(cargo test --locked -p rattle-desktop --test native_snapshot -- --ignored)
+          case "$RUNNER_OS" in
+            macOS)
+              "${snapshot[@]}"
+              ;;
+            Linux)
+              unset WAYLAND_DISPLAY WAYLAND_SOCKET
+              LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+                xvfb-run -a -s '-screen 0 1600x1000x24' "${snapshot[@]}"
+              ;;
+            Windows)
+              # Only the debug desktop needs Mesa. Never run the archive's installers.
+              if [[ ! -f target/debug/rattle-desktop.exe ||
+                    -e target/debug/opengl32.dll || -e target/debug/libgallium_wgl.dll ]]; then
+                echo "Expected a clean debug build of rattle-desktop.exe" >&2
+                exit 1
+              fi
+              version=26.3.3
+              sha256=13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+              archive=$(mktemp)
+              trap 'rm -f "$archive" target/debug/opengl32.dll target/debug/libgallium_wgl.dll' EXIT
+              curl -fsSL --retry 3 -o "$archive" \
+                "https://github.com/pal1000/mesa-dist-win/releases/download/$version/mesa3d-$version-release-msvc.7z"
+              printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check -
+              7z e -t7z "$archive" -otarget/debug x64/opengl32.dll x64/libgallium_wgl.dll
+              [[ -s target/debug/opengl32.dll && -s target/debug/libgallium_wgl.dll ]]
+              GALLIUM_DRIVER=llvmpipe "${snapshot[@]}"
+              ;;
+            *)
+              echo "Unsupported runner $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

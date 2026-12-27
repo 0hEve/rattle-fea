@@ -75,6 +75,35 @@ runs these same checks using the [pinned Rattle MPE compiler](rattle-toolchain.m
 Rust builds the portable binaries on all three platforms. The separate Rattle
 run checks shared numerical source and supplies no formal proof.
 
+## Check desktop rendering
+
+Each native job reuses the debug build for the [snapshot test](../crates/desktop/tests/native_snapshot.rs).
+It opens an OpenGL window, solves the cantilever and checks a temporary PNG
+for stress colors in the middle of the viewport, away from the legend.
+A blank view or an outline alone fails. Run it locally in a desktop session.
+
+```sh
+cargo test --locked -p rattle-desktop --test native_snapshot -- --ignored
+```
+
+macOS uses system OpenGL. On headless Ubuntu 24.04, add Xvfb and Mesa
+[LLVMpipe](https://docs.mesa3d.org/drivers/llvmpipe.html) to the build dependencies.
+
+```sh
+sudo apt-get install -y --no-install-recommends libxi6 libxrandr2 libxkbcommon-x11-0 \
+  xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+  xvfb-run -a -s '-screen 0 1600x1000x24' \
+  cargo test --locked -p rattle-desktop --test native_snapshot -- --ignored
+```
+
+The Windows runner uses LLVMpipe from the
+[mesa-dist-win 26.3.3 MSVC release](https://github.com/pal1000/mesa-dist-win/releases/tag/26.3.3).
+CI checks the [published SHA-256](https://api.github.com/repos/pal1000/mesa-dist-win/releases/tags/26.3.3)
+before extracting the two [x64 OpenGL DLLs](https://docs.mesa3d.org/drivers/llvmpipe.html#windows)
+beside the debug executable. It removes both when the step exits. No driver
+is installed system-wide or included in the release archive.
+
 ## Make a portable package
 
 Use CPython 3.14.8 to match CI. Create a virtual environment and activate it
