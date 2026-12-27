@@ -55,14 +55,14 @@ impl FaceCheck {
             return Ok(());
         };
         bail!(
-            "Saved face {:?} changed ({changed}). Inspect the current mesh and reselect supports and loads.",
+            "Saved face {:?} changed ({changed}). Inspect the current mesh and reselect affected supports, loads or local sizes.",
             self.id
         )
     }
 }
 
 impl Study {
-    /// Face IDs in use, including repeated assignments and excluding gravity.
+    /// Face IDs used by supports and surface loads, including repeated assignments.
     pub fn assigned_face_ids(&self) -> impl Iterator<Item = &str> {
         let loads = self.loads.iter().filter_map(|load| match load {
             Load::Force { face, .. } | Load::Pressure { face, .. } => Some(face.as_str()),
@@ -74,11 +74,18 @@ impl Study {
             .chain(loads)
     }
 
-    /// Once the last assignment on an ID is removed, a later pick is fresh.
+    // Local sizes need the same identity checks, but they are not boundary
+    // conditions and can be retained when a remesh clears supports and loads.
+    fn faces_to_check(&self) -> impl Iterator<Item = &str> {
+        self.assigned_face_ids()
+            .chain(self.mesh.face_sizes.iter().map(|size| size.face.as_str()))
+    }
+
+    /// Once the last reference to an ID is removed, a later pick is fresh.
     pub fn discard_unused_face_checks(&mut self) {
         if !self.face_checks.is_empty() {
             let mut checks = std::mem::take(&mut self.face_checks);
-            let active: HashSet<_> = self.assigned_face_ids().collect();
+            let active: HashSet<_> = self.faces_to_check().collect();
             checks.retain(|c| active.contains(c.id.as_str()));
             self.face_checks = checks;
         }
@@ -93,7 +100,7 @@ impl Study {
         Ok(())
     }
 
-    /// Record each assigned CAD face once, dropping removed assignments. Never
+    /// Record each selected CAD face once, dropping removed selections. Never
     /// overwrite a mismatch with the measurements of the wrong surface.
     pub fn capture_face_checks(&mut self, mesh: &Mesh) -> Result<()> {
         self.face_checks = match self.geometry {
@@ -109,7 +116,7 @@ impl Study {
 
     fn checked_faces<'a>(&self, mesh: &'a Mesh) -> Result<Vec<&'a Face>> {
         let mut selected: HashMap<_, Option<&FaceCheck>> =
-            self.assigned_face_ids().map(|id| (id, None)).collect();
+            self.faces_to_check().map(|id| (id, None)).collect();
         for check in &self.face_checks {
             if let Some(slot) = selected.get_mut(check.id.as_str()) {
                 ensure!(
@@ -132,7 +139,7 @@ impl Study {
             }
         }
         if let Some(id) = selected.keys().next() {
-            bail!("Unknown face {id:?}. Inspect the current mesh and reselect supports and loads.");
+            bail!("Unknown face {id:?}. Inspect the current mesh and reselect affected supports, loads or local sizes.");
         }
         Ok(faces)
     }

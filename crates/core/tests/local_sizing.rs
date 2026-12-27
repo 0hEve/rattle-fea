@@ -24,6 +24,24 @@ fn plate() -> Study {
     study
 }
 
+fn stl_plate() -> Study {
+    let mut study = plate();
+    let Geometry::Step { path } = &study.geometry else {
+        unreachable!()
+    };
+    study.geometry = Geometry::Stl {
+        path: path.with_extension("stl"),
+        scale_to_mm: 1.,
+    };
+    study.mesh.face_sizes[0].face = "stl:8".into();
+    study.constraints[0].face = "stl:2".into();
+    study.loads = vec![Load::Force {
+        face: "stl:7".into(),
+        total_n: [1000., 0., 0.],
+    }];
+    study
+}
+
 fn rejected(study: &Study, expected: &str) {
     let error = build_mesh(&study.geometry, &study.mesh).unwrap_err();
     assert!(format!("{error:#}").contains(expected), "{error:#}");
@@ -100,23 +118,7 @@ fn triangles(mesh: &Mesh, id: &str) -> usize {
 #[test]
 #[ignore = "requires native Gmsh with OpenCASCADE and HXT"]
 fn local_bore_spacing_refines_step_and_stl_without_refining_the_whole_part() {
-    for stl in [false, true] {
-        let mut study = plate();
-        if stl {
-            let Geometry::Step { path } = &study.geometry else {
-                unreachable!()
-            };
-            study.geometry = Geometry::Stl {
-                path: path.with_extension("stl"),
-                scale_to_mm: 1.,
-            };
-            study.mesh.face_sizes[0].face = "stl:8".into();
-            study.constraints[0].face = "stl:2".into();
-            study.loads = vec![Load::Force {
-                face: "stl:7".into(),
-                total_n: [1000., 0., 0.],
-            }];
-        }
+    for mut study in [plate(), stl_plate()] {
         // Isolate the explicit field from the curvature target on the faceted wall.
         study.mesh.curvature_samples = 0;
         let bore = &study.mesh.face_sizes[0].face;
@@ -126,6 +128,15 @@ fn local_bore_spacing_refines_step_and_stl_without_refining_the_whole_part() {
         plain.face_sizes.clear();
         let coarse = mesh(&plain);
         let local = mesh(&study.mesh);
+        // A save made before local sizing guarded only the two ends.
+        let mut saved = study.clone();
+        saved.mesh = plain.clone();
+        saved.capture_face_checks(&coarse).unwrap();
+        assert_eq!(saved.face_checks.len(), 2);
+        saved.mesh = study.mesh.clone();
+        saved.capture_face_checks(&local).unwrap();
+        assert_eq!(saved.face_checks.len(), 3);
+        assert!(saved.face_checks.iter().any(|check| &check.id == bore));
         plain.size_mm = study.mesh.face_sizes[0].size_mm;
         let uniform = mesh(&plain);
         let ids = |m: &Mesh| m.faces.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
@@ -136,9 +147,10 @@ fn local_bore_spacing_refines_step_and_stl_without_refining_the_whole_part() {
         assert!(wall.triangles * 4 > 3 * triangles(&uniform, bore));
         assert!(triangles(&local, end) < 2 * triangles(&coarse, end));
         assert!(local.nodes.len() < uniform.nodes.len() / 4);
-        let mut wider = study.mesh.clone();
-        wider.face_sizes[0].distance_mm = 10.;
-        assert!(mesh(&wider).nodes.len() > local.nodes.len() * 5 / 4);
+        saved.mesh.face_sizes[0].distance_mm = 10.;
+        let wider = mesh(&saved.mesh);
+        assert!(wider.nodes.len() > local.nodes.len() * 5 / 4);
+        prepare(&wider, &saved).unwrap();
 
         let boundary = prepare(&local, &study).unwrap();
         let mut total = 0.;
@@ -155,6 +167,37 @@ fn local_bore_spacing_refines_step_and_stl_without_refining_the_whole_part() {
             [&coarse, &local, &uniform].map(|m| (m.nodes.len(), triangles(m, bore)))
         );
     }
+}
+
+#[test]
+#[ignore = "requires native Gmsh with OpenCASCADE and HXT"]
+fn reused_stl_tag_on_a_size_only_bore_requires_reselection() {
+    let mut study = stl_plate();
+    let original = build_mesh(&study.geometry, &study.mesh).unwrap();
+    study.capture_face_checks(&original).unwrap();
+    let saved = serde_json::to_vec(&study).unwrap();
+    let mut reopened: Study = serde_json::from_slice(&saved).unwrap();
+    reopened.mesh.feature_angle_deg = 5.;
+    let changed = build_mesh(&reopened.geometry, &reopened.mesh).unwrap();
+    let area = |mesh: &Mesh| mesh.faces[mesh.face_index("stl:8").unwrap()].area_mm2;
+    assert!(area(&original) > 140. && area(&changed) < 2.);
+    let error = prepare(&changed, &reopened).unwrap_err().to_string();
+    assert!(
+        error.contains("stl:8") && error.contains("reselect"),
+        "{error}"
+    );
+    assert!(reopened.capture_face_checks(&changed).is_err());
+    assert_eq!(reopened.face_checks, study.face_checks);
+
+    // Both end faces still match. Clearing only the stale size is sufficient.
+    reopened.mesh.face_sizes.clear();
+    reopened.discard_unused_face_checks();
+    assert_eq!(reopened.face_checks.len(), 2);
+    let plain = build_mesh(&reopened.geometry, &reopened.mesh).unwrap();
+    prepare(&plain, &reopened).unwrap();
+    reopened.mesh.face_sizes = study.mesh.face_sizes;
+    reopened.capture_face_checks(&changed).unwrap();
+    prepare(&changed, &reopened).unwrap();
 }
 
 #[test]

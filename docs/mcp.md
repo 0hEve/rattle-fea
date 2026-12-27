@@ -266,8 +266,8 @@ otherwise. A private copy pins geometry while a study is open. If the original
 changes, saving fails until the source is restored or reopened.
 
 For CAD, `study_json` includes [geometric checks](cad.md#saved-face-checks)
-for the current supports and surface loads. If a saved ID now describes a
-different surface, `study_open` returns `reselect_faces` before starting a
+for supports, surface loads and local mesh sizes. If a saved ID now describes
+a different surface, `study_open` returns `reselect_faces` before starting a
 solve. Reopen for inspection with
 `{"study_path":"bar.json","constraints":[],"loads":[]}`. If the study also
 has stale local sizes, include `"mesh":{"face_sizes":[]}`. Query `faces`,
