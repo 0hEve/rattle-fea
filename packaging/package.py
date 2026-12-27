@@ -237,39 +237,67 @@ def check_bar(source, result, tolerance):
 
 
 def smoke_mcp(server, examples):
-    # A request key lets the second RPC wait for the same solve over stdio.
-    def call(request_id, tool, **args):
-        params = {
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {},
-            },
-            "name": tool,
-            "arguments": {"request_key": "packaged-bar", "wait_ms": 1000, **args},
+    # Follow the same setup as GETTING_STARTED, then launch from another directory.
+    config = json.loads(subprocess.check_output(
+        [server, "--print-config", "--root", "examples"], cwd=server.parent, timeout=30
+    ))["mcpServers"]["rattle-fea"]
+    command = Path(config["command"])
+    args = config["args"]
+    if not (
+        command.is_absolute() and command.samefile(server)
+        and len(args) == 2 and args[0] == "--root"
+        and Path(args[1]).is_absolute() and Path(args[1]).samefile(examples)
+    ):
+        raise SystemExit("Packaged MCP configuration points outside the extracted study folder")
+
+    def request(request_id, method, **params):
+        params["_meta"] = {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
         }
         return json.dumps({
-            "jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params
+            "jsonrpc": "2.0", "id": request_id, "method": method, "params": params
         }) + "\n"
 
-    requests = call(1, "study_open", study_path="bar.json", solve=True) + call(2, "job")
+    key = {"request_key": "packaged-bar", "wait_ms": 1000}
+    requests = (
+        request(1, "tools/list")
+        + request(2, "tools/call", name="study_open", arguments={**key, "study_path": "bar.json", "solve": True})
+        + request(3, "tools/call", name="job", arguments={**key, "trace": True})
+    )
     output = subprocess.check_output(
-        [server, "--root", examples], cwd=server.parent, input=requests.encode(), timeout=30
+        [command, *args], cwd=server.parent.parent, input=requests.encode(), timeout=30
     )
     replies = output.splitlines()
-    if len(replies) != 2:
-        raise SystemExit(f"Expected two MCP replies, received {len(replies)}")
+    if len(replies) != 3:
+        raise SystemExit(f"Expected three MCP replies, received {len(replies)}")
     results = []
     for request_id, line in enumerate(replies, 1):
         reply = json.loads(line)
         if (
             reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id
-            or "error" in reply or reply.get("result", {}).get("isError") is not False
+            or "error" in reply
         ):
-            raise SystemExit(f"Unexpected MCP reply: {reply}")
+            raise SystemExit(f"Unexpected MCP reply to request {request_id}")
+        if request_id == 1:
+            tools = {t["name"]: t["inputSchema"]["properties"] for t in reply["result"]["tools"]}
+            required = {
+                "materials", "study_open", "study_inspect", "faces", "study_edit",
+                "solve", "job", "probe", "section", "results", "view", "write", "study_close",
+            }
+            if required - tools.keys():
+                raise SystemExit(f"Missing packaged MCP tools: {sorted(required - tools.keys())}")
+            if "point_mm" not in tools["faces"] or "include_means" not in tools["probe"]:
+                raise SystemExit("Packaged MCP server lacks point selection or weighted means")
+            continue
+        if reply["result"].get("isError") is not False:
+            raise SystemExit(f"Unexpected MCP tool error: {reply}")
         results.append(reply["result"]["structuredContent"])
     opened, job = results
     if opened["job_id"] != job["job_id"] or job["state"] != "succeeded":
         raise SystemExit(f"MCP did not complete the requested job: {job}")
+    if job["trace"][-1]["relative_residual"] != job["summary"]["relative_residual"]:
+        raise SystemExit("The convergence trace does not end at the reported residual")
     check_bar("Packaged MCP bar.json", job["summary"], opened["solver"]["relative_tolerance"])
 
 
