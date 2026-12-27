@@ -1,0 +1,99 @@
+// Fixed-size interpolation and banded Cholesky shared by Rattle and Rust.
+// The host owns the graph, workspace allocation, cancellation and scheduling.
+type Vec3 = [f64; 3];
+type Block = [Vec3; 3];
+
+/// Apply the same component masks to both sides of a stiffness block.
+#[inline]
+pub fn project(mut block: Block, row: [bool; 3], col: [bool; 3]) -> Block {
+    for a in 0..3 {
+        for b in 0..3 {
+            if row[a] || col[b] {
+                block[a][b] = 0.0;
+            }
+        }
+    }
+    block
+}
+
+/// Trilinear basis on one cell, with corner bits x, y, z.
+#[inline]
+pub fn weights(p: Vec3) -> [f64; 8] {
+    let x = [1.0 - p[0], p[0]];
+    let y = [1.0 - p[1], p[1]];
+    let z = [1.0 - p[2], p[2]];
+    let mut w = [0.0; 8];
+    for i in 0..8 {
+        w[i] = x[i & 1] * y[(i >> 1) & 1] * z[i >> 2];
+    }
+    w
+}
+
+#[inline]
+pub fn add_scaled(out: &mut Vec3, weight: f64, value: Vec3) {
+    for a in 0..3 {
+        out[a] += weight * value[a];
+    }
+}
+
+#[inline]
+pub fn add_block(out: &mut Block, weight: f64, value: Block) {
+    for a in 0..3 {
+        add_scaled(&mut out[a], weight, value[a]);
+    }
+}
+
+/// One elimination step on the upper band. Its first entry holds the
+/// reciprocal pivot of the triangular factor. The final rows have padding.
+pub fn eliminate(row: &mut [f64], rest: &mut [f64], shift: f64) -> bool {
+    let width = row.len();
+    let n = 1 + rest.len() / width;
+    let end = if n < width { n } else { width };
+    let pivot = row[0] + shift;
+    if !pivot.is_finite() || pivot <= 0.0 {
+        return false;
+    }
+    let inverse = 1.0 / pivot.sqrt();
+    row[0] = inverse;
+    for value in &mut row[1..end] {
+        *value *= inverse;
+    }
+    for j in 1..end {
+        let v = row[j];
+        if v != 0.0 {
+            let start = (j - 1) * width;
+            let target = &mut rest[start..start + end - j];
+            let source = &row[j..end];
+            for k in 0..source.len() {
+                target[k] -= v * source[k];
+            }
+        }
+    }
+    true
+}
+
+/// Solve U^T U x = b with the same stored band in both directions.
+pub fn solve(factor: &[f64], width: usize, x: &mut [f64]) {
+    let n = x.len();
+    for i in 0..n {
+        let end = if n - i < width { n - i } else { width };
+        let row = &factor[i * width..i * width + end];
+        let tail = &mut x[i..i + end];
+        let v = tail[0] * row[0];
+        tail[0] = v;
+        for j in 1..end {
+            tail[j] -= row[j] * v;
+        }
+    }
+    for t in 0..n {
+        let i = n - t - 1;
+        let end = if n - i < width { n - i } else { width };
+        let row = &factor[i * width..i * width + end];
+        let tail = &x[i..i + end];
+        let mut v = tail[0];
+        for j in 1..end {
+            v -= row[j] * tail[j];
+        }
+        x[i] = v * row[0];
+    }
+}

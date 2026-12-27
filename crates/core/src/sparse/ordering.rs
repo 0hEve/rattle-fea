@@ -2,6 +2,7 @@
 //! nodes. The actual matrix graph determines the separator, even across a
 //! long edge, a hole or a disconnected region.
 use super::{check_cancel, Cancel, Mesh, Result, Rows, ROWS};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 pub(super) struct Partition {
     pub first: usize,
@@ -11,8 +12,10 @@ pub(super) struct Partition {
 
 impl Partition {
     pub fn new(mesh: &Mesh, rows: &[Rows], order: &mut [u32], cancel: &Cancel) -> Result<Self> {
-        let mut left = vec![false; order.len()];
-        Self::split(mesh, rows, order, 0, &mut left, cancel)
+        // Siblings mark disjoint, noncontiguous node IDs and have no edges
+        // between them. Atomics let them share one scratch array safely.
+        let left: Vec<_> = (0..order.len()).map(|_| AtomicBool::new(false)).collect();
+        Self::split(mesh, rows, order, 0, &left, cancel)
     }
 
     fn split(
@@ -20,7 +23,7 @@ impl Partition {
         rows: &[Rows],
         order: &mut [u32],
         first: usize,
-        left: &mut [bool],
+        left: &[AtomicBool],
         cancel: &Cancel,
     ) -> Result<Self> {
         check_cancel(cancel)?;
@@ -60,7 +63,7 @@ impl Partition {
         order.select_nth_unstable_by(mid, compare);
         let (lo, hi) = order.split_at_mut(mid);
         for &i in lo.iter() {
-            left[i as usize] = true;
+            left[i as usize].store(true, Relaxed);
         }
         // Eliminate the separator last. This leaves two independent
         // triangular solves whose mutable slices are disjoint.
@@ -69,7 +72,7 @@ impl Partition {
         while j < end {
             let i = hi[j] as usize;
             let (columns, _) = rows[i / ROWS].row(i % ROWS);
-            if columns.iter().any(|&col| left[col as usize]) {
+            if columns.iter().any(|&col| left[col as usize].load(Relaxed)) {
                 end -= 1;
                 hi.swap(j, end);
             } else {
@@ -77,14 +80,15 @@ impl Partition {
             }
         }
         for &i in lo.iter() {
-            left[i as usize] = false;
+            left[i as usize].store(false, Relaxed);
         }
         hi[end..].sort_unstable_by(compare);
         if end > 0 {
-            part.children = Some(Box::new([
-                Self::split(mesh, rows, lo, first, left, cancel)?,
-                Self::split(mesh, rows, &mut hi[..end], first + mid, left, cancel)?,
-            ]));
+            let (a, b) = rayon::join(
+                || Self::split(mesh, rows, lo, first, left, cancel),
+                || Self::split(mesh, rows, &mut hi[..end], first + mid, left, cancel),
+            );
+            part.children = Some(Box::new([a?, b?]));
         }
         Ok(part)
     }
