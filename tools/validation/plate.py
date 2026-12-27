@@ -71,9 +71,18 @@ def check(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", default="rattle", help="Path to the native Rattle FEA CLI")
+    parser.add_argument(
+        "--two-level", action="store_true", help="Use 0.76 mm spacing to test the large-mesh solver"
+    )
     args = parser.parse_args()
     study = Path(__file__).resolve().parents[2] / "examples" / "plate.json"
     with tempfile.TemporaryDirectory() as work:
+        if args.two_level:
+            data = json.loads(study.read_text(encoding="utf-8"))
+            data["geometry"]["path"] = str(study.parent / data["geometry"]["path"])
+            data["mesh"]["size_mm"] = 0.76
+            study = Path(work) / "plate.json"
+            study.write_text(json.dumps(data), encoding="utf-8")
         result = Path(work) / "plate.vtu"
         proc = subprocess.run(
             [args.cli, "solve", study, "--vtu", result],
@@ -81,5 +90,9 @@ if __name__ == "__main__":
             stdout=subprocess.PIPE,
             text=True,
         )
-        print(f"Rattle relative residual {json.loads(proc.stdout)['summary']['relative_residual']:.4e}")
+        report = json.loads(proc.stdout)
+        summary = report["summary"]
+        if args.two_level and summary["backend"] != "Tet4 sparse two-level PCG":
+            raise RuntimeError(f"Expected two-level solve, got {summary['backend']}")
+        print(f"{summary['backend']} relative residual {summary['relative_residual']:.4e}")
         check(result)

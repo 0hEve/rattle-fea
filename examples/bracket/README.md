@@ -95,6 +95,14 @@ Relative to the finest row, the demo underestimates the two means by 7.36%
 and 4.21%. The last refinement changes them by 1.63% and 1.07%. These figures
 measure mesh sensitivity. They do not establish an error bound or safety margin.
 
+For a larger check, [bracket-fine.json](bracket-fine.json) uses 0.66 mm
+spacing, a 0.33 mm minimum and 109 samples per turn. On the [benchmark
+system](../../docs/performance.md) it generated 926,883 nodes. Peak motion
+was 0.413645 mm and the area-mean ring displacement was 0.270235 mm.
+The same 1,000 N thrust produced another 2.4% change in the ring mean
+relative to the finer value. Check this quantity against your required
+tolerance before drawing a conclusion from the demo.
+
 ## Rebuild the STEP file
 
 Run `python3 examples/bracket/generate.py` with Gmsh 5.0.0 on `PATH` or set

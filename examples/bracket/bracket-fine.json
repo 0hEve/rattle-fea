@@ -1,0 +1,17 @@
+{
+  "geometry": {"kind": "step", "path": "bracket.step"},
+  "mesh": {"size_mm": 0.66, "min_size_mm": 0.33, "curvature_samples": 109},
+  "material": {
+    "name": "Aluminium 6061-T6",
+    "young_mpa": 68900,
+    "poisson": 0.33,
+    "density_kg_m3": 2700,
+    "yield_mpa": 276
+  },
+  "constraints": [
+    {"face": "step:16", "lock": [true, true, true]},
+    {"face": "step:21", "lock": [true, true, true]}
+  ],
+  "loads": [{"kind": "force", "face": "step:36", "total_n": [0, 1000, 0]}],
+  "solver": {"relative_tolerance": 1e-8, "max_iterations": 5000}
+}

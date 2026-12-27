@@ -146,14 +146,15 @@ It also checks the physical results if a build reaches tolerance.
 
 ### Independent field check
 
-For a direct comparison small enough for a sparse direct solver, copy
-[the validation script](../tools/validation/plate.py) and the example
-plate into a temporary directory. In that copy set only
-`examples/plate.json` → `mesh.size_mm` to `0.76` so this check exercises
-the two-level path. Keep the example's `1e-10` target. The script pins
+The [validation script](../tools/validation/plate.py) uses a temporary
+copy of the plate with 0.76 mm spacing and the example's `1e-10` target
+when run with `--two-level`. It checks which solver actually ran and pins
 the Python dependencies, including scikit-fem 13.0.0 and SciPy 1.18.1.
-With uv 0.13.5, run from the root of the modified copy using
-`uv run tools/validation/plate.py --cli /absolute/path/to/rattle`.
+From the repository root, run the following command with uv.
+
+```sh
+uv run tools/validation/plate.py --two-level --cli target/release/rattle
+```
 
 On the resulting 11,984 nodes and 55,671 elements, PCG reached 8.47e-11
 in 45 iterations. Against the independent assembly and direct solve, the

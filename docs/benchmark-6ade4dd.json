@@ -1,0 +1,276 @@
+{
+  "os": "Darwin",
+  "machine": "arm64",
+  "logical_cpus": 18,
+  "rayon_num_threads": null,
+  "cases": {
+    "block": {
+      "study": "axial-1m.json",
+      "median": {
+        "mesh_s": 0.025410042,
+        "solve_s": 0.240957875,
+        "wall_s": 0.2759702909999999
+      },
+      "samples": [
+        {
+          "wall_s": 0.27187983299999996,
+          "mesh_s": 0.025410042,
+          "solve_s": 0.2371755,
+          "nodes": 1000000,
+          "elements": 5821794,
+          "backend": "Tet4 grid / geometric multigrid PCG",
+          "iterations": 17,
+          "relative_residual": 7.394822052150234e-09,
+          "max_displacement_mm": 0.005000000001828596,
+          "max_von_mises_mpa": 10.000000109898654,
+          "strain_energy_n_mm": 249.99999999999997,
+          "reaction_n": [
+            -100000.00002379096,
+            5.745546601164179e-07,
+            5.745547112007727e-07
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 0.29609104199999997,
+          "mesh_s": 0.024789834,
+          "solve_s": 0.260559084,
+          "nodes": 1000000,
+          "elements": 5821794,
+          "backend": "Tet4 grid / geometric multigrid PCG",
+          "iterations": 17,
+          "relative_residual": 7.394822052150234e-09,
+          "max_displacement_mm": 0.005000000001828596,
+          "max_von_mises_mpa": 10.000000109898654,
+          "strain_energy_n_mm": 249.99999999999997,
+          "reaction_n": [
+            -100000.00002379096,
+            5.745546601164179e-07,
+            5.745547112007727e-07
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 0.2759702909999999,
+          "mesh_s": 0.025685709,
+          "solve_s": 0.240957875,
+          "nodes": 1000000,
+          "elements": 5821794,
+          "backend": "Tet4 grid / geometric multigrid PCG",
+          "iterations": 17,
+          "relative_residual": 7.394822052150234e-09,
+          "max_displacement_mm": 0.005000000001828596,
+          "max_von_mises_mpa": 10.000000109898654,
+          "strain_energy_n_mm": 249.99999999999997,
+          "reaction_n": [
+            -100000.00002379096,
+            5.745546601164179e-07,
+            5.745547112007727e-07
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "bracket": {
+      "study": "bracket/bracket.json",
+      "median": {
+        "mesh_s": 0.348932708,
+        "solve_s": 0.074507625,
+        "wall_s": 0.4279360830000001
+      },
+      "samples": [
+        {
+          "wall_s": 0.4279360830000001,
+          "mesh_s": 0.348932708,
+          "solve_s": 0.074882,
+          "nodes": 25133,
+          "elements": 114602,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 73,
+          "relative_residual": 9.109568781918866e-09,
+          "max_displacement_mm": 0.3742591947876138,
+          "max_von_mises_mpa": 98.64349853291728,
+          "strain_energy_n_mm": 122.16652193765275,
+          "reaction_n": [
+            6.417215825393896e-08,
+            -1000.0000001553233,
+            6.325261914241764e-08
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 0.425600792,
+          "mesh_s": 0.347041041,
+          "solve_s": 0.074507625,
+          "nodes": 25133,
+          "elements": 114602,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 73,
+          "relative_residual": 9.109568781918866e-09,
+          "max_displacement_mm": 0.3742591947876138,
+          "max_von_mises_mpa": 98.64349853291728,
+          "strain_energy_n_mm": 122.16652193765275,
+          "reaction_n": [
+            6.417215825393896e-08,
+            -1000.0000001553233,
+            6.325261914241764e-08
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 0.4581421659999998,
+          "mesh_s": 0.381118583,
+          "solve_s": 0.072457083,
+          "nodes": 25133,
+          "elements": 114602,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 73,
+          "relative_residual": 9.109568781918866e-09,
+          "max_displacement_mm": 0.3742591947876138,
+          "max_von_mises_mpa": 98.64349853291728,
+          "strain_energy_n_mm": 122.16652193765275,
+          "reaction_n": [
+            6.417215825393896e-08,
+            -1000.0000001553233,
+            6.325261914241764e-08
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "plate-fine": {
+      "study": "plate-fine.json",
+      "median": {
+        "mesh_s": 4.293518458,
+        "solve_s": 1.112418583,
+        "wall_s": 5.384995125
+      },
+      "samples": [
+        {
+          "wall_s": 5.569528,
+          "mesh_s": 4.338526875,
+          "solve_s": 1.20208575,
+          "nodes": 895619,
+          "elements": 5216860,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 49,
+          "relative_residual": 7.600671683847329e-09,
+          "max_displacement_mm": 0.001665827827828125,
+          "max_von_mises_mpa": 25.124065694323903,
+          "strain_energy_n_mm": 0.8144300893346736,
+          "reaction_n": [
+            -999.9999999715374,
+            -1.6803938959059073e-08,
+            -7.471770972766745e-09
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 5.384995125,
+          "mesh_s": 4.293518458,
+          "solve_s": 1.0648957079999999,
+          "nodes": 895619,
+          "elements": 5216860,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 49,
+          "relative_residual": 7.600671683847329e-09,
+          "max_displacement_mm": 0.001665827827828125,
+          "max_von_mises_mpa": 25.124065694323903,
+          "strain_energy_n_mm": 0.8144300893346736,
+          "reaction_n": [
+            -999.9999999715374,
+            -1.6803938959059073e-08,
+            -7.471770972766745e-09
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 5.358128834,
+          "mesh_s": 4.217499292,
+          "solve_s": 1.112418583,
+          "nodes": 895619,
+          "elements": 5216860,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 49,
+          "relative_residual": 7.600671683847329e-09,
+          "max_displacement_mm": 0.001665827827828125,
+          "max_von_mises_mpa": 25.124065694323903,
+          "strain_energy_n_mm": 0.8144300893346736,
+          "reaction_n": [
+            -999.9999999715374,
+            -1.6803938959059073e-08,
+            -7.471770972766745e-09
+          ],
+          "warnings": []
+        }
+      ]
+    },
+    "bracket-fine": {
+      "study": "bracket/bracket-fine.json",
+      "median": {
+        "mesh_s": 7.028207833,
+        "solve_s": 2.305246292,
+        "wall_s": 9.372915041999995
+      },
+      "samples": [
+        {
+          "wall_s": 10.798254333,
+          "mesh_s": 7.991802291,
+          "solve_s": 2.763413458,
+          "nodes": 926883,
+          "elements": 5257554,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 107,
+          "relative_residual": 9.315123041282204e-09,
+          "max_displacement_mm": 0.4136447798308092,
+          "max_von_mises_mpa": 109.5230247606131,
+          "strain_energy_n_mm": 135.11728594507943,
+          "reaction_n": [
+            1.2055281717326949e-08,
+            -1000.000000014323,
+            -6.284154974167677e-09
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 9.000959833,
+          "mesh_s": 6.67209625,
+          "solve_s": 2.289268625,
+          "nodes": 926883,
+          "elements": 5257554,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 107,
+          "relative_residual": 9.315123041282204e-09,
+          "max_displacement_mm": 0.4136447798308092,
+          "max_von_mises_mpa": 109.5230247606131,
+          "strain_energy_n_mm": 135.11728594507943,
+          "reaction_n": [
+            1.2055281717326949e-08,
+            -1000.000000014323,
+            -6.284154974167677e-09
+          ],
+          "warnings": []
+        },
+        {
+          "wall_s": 9.372915041999995,
+          "mesh_s": 7.028207833,
+          "solve_s": 2.305246292,
+          "nodes": 926883,
+          "elements": 5257554,
+          "backend": "Tet4 sparse two-level PCG",
+          "iterations": 107,
+          "relative_residual": 9.315123041282204e-09,
+          "max_displacement_mm": 0.4136447798308092,
+          "max_von_mises_mpa": 109.5230247606131,
+          "strain_energy_n_mm": 135.11728594507943,
+          "reaction_n": [
+            1.2055281717326949e-08,
+            -1000.000000014323,
+            -6.284154974167677e-09
+          ],
+          "warnings": []
+        }
+      ]
+    }
+  }
+}
