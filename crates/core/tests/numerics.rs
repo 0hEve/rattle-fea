@@ -1,5 +1,11 @@
 use rattle_core::kernel::{block, gradients, internal_forces, lame, strain, stress, von_mises};
-use rattle_core::V3;
+use rattle_core::pcg::{self, Operator};
+use rattle_core::{kernel, V3};
+use std::cell::Cell;
+
+// The standalone Rattle entry point and these Rust tests load the same source.
+#[path = "../src/serial.rt"]
+mod serial;
 
 const SKEW: [V3; 4] = [
     [5.0, -4.0, 3.0],
@@ -156,9 +162,6 @@ fn every_stiffness_column_matches_unit_displacement_and_transpose() {
         }
     }
 }
-
-use rattle_core::pcg::{self, Operator};
-use std::cell::Cell;
 
 struct Diagonal {
     values: V3,
@@ -327,5 +330,366 @@ fn pcg_three_million_unknowns() {
     assert!(relative <= 1e-12);
     for u in x {
         near_array(u, [1., -2., 3.], 1e-12);
+    }
+}
+
+fn cube(size: V3) -> [V3; 8] {
+    std::array::from_fn(|i| std::array::from_fn(|k| if i & (1 << k) == 0 { 0. } else { size[k] }))
+}
+
+fn check_balance(nodes: &[V3], loads: &[V3], reactions: &[V3]) {
+    let mut force = [0.; 3];
+    let mut moment = [0.; 3];
+    for i in 0..nodes.len() {
+        let f = std::array::from_fn(|k| loads[i][k] + reactions[i][k]);
+        let m = cross(nodes[i], f);
+        for k in 0..3 {
+            force[k] += f[k];
+            moment[k] += m[k];
+        }
+    }
+    near_array(force, [0.; 3], 1e-7);
+    near_array(moment, [0.; 3], 1e-6);
+}
+
+#[test]
+fn irregular_patch_solves_two_interior_nodes_from_prescribed_boundary_motion() {
+    // Join an off-centre interior point to each boundary triangle, then split
+    // one Tet4 around its centroid. Only the eight corner values are known.
+    let mut nodes = cube([1.; 3]).to_vec();
+    nodes.push([0.23, 0.42, 0.61]);
+    let mut tets = vec![
+        [8, 0, 4, 6],
+        [8, 0, 6, 2],
+        [8, 1, 3, 7],
+        [8, 1, 7, 5],
+        [8, 0, 1, 5],
+        [8, 0, 5, 4],
+        [8, 2, 6, 7],
+        [8, 2, 7, 3],
+        [8, 0, 2, 3],
+        [8, 0, 3, 1],
+        [8, 4, 5, 7],
+        [8, 4, 7, 6],
+    ];
+    let original = tets.swap_remove(0);
+    nodes.push(std::array::from_fn(|k| {
+        original.iter().map(|&i| nodes[i as usize][k]).sum::<f64>() / 4.
+    }));
+    for a in 0..4 {
+        let mut tet = original;
+        tet[a] = 9;
+        tets.push(tet);
+    }
+    let field =
+        |[x, y, z]: V3| [2. * x + y + z, x + 2. * y + z, x + y + 2. * z].map(|v| 0.0005 * v);
+    let mut u = [[0.; 3]; 10];
+    let mut fixed = [[false; 3]; 10];
+    for i in 0..8 {
+        u[i] = field(nodes[i]);
+        fixed[i] = [true; 3];
+    }
+    let problem = serial::Problem {
+        nodes: &nodes,
+        tets: &tets,
+        fixed: &fixed,
+        forces: &[[0.; 3]; 10],
+        young_mpa: 1e6,
+        poisson: 0.25,
+    };
+    let mut reactions = [[0.; 3]; 10];
+    let mut stresses = [[0.; 6]; 15];
+    let (iteration, relative, status) = problem
+        .solve(&mut u, &mut reactions, &mut stresses, 1e-12, 50)
+        .unwrap();
+    assert_eq!(status, 0);
+    assert!(iteration > 0 && relative <= 1e-12);
+    for i in 0..10 {
+        near_array(u[i], field(nodes[i]), 1e-14);
+    }
+    for s in stresses {
+        near_array(s, [2000., 2000., 2000., 400., 400., 400.], 1e-8);
+        near(von_mises(s), 1200., 1e-8);
+    }
+    check_balance(&nodes, problem.forces, &reactions);
+    near(0.5 * pcg::dot(&reactions, &u), 3.6, 1e-10);
+}
+
+#[test]
+fn axial_bar_recovers_poisson_contraction_load_scaling_and_support_loads() {
+    let nodes = cube([100., 10., 10.]);
+    let tets = [
+        [0, 1, 3, 7],
+        [0, 3, 2, 7],
+        [0, 2, 6, 7],
+        [0, 6, 4, 7],
+        [0, 4, 5, 7],
+        [0, 5, 1, 7],
+    ];
+    for (poisson, load) in [(0., 1000.), (0.3, 1000.), (0.3, 2000.), (0.3, -500.)] {
+        let fixed = nodes.map(|p| {
+            if poisson == 0. {
+                [p[0] == 0.; 3]
+            } else {
+                p.map(|x| x == 0.)
+            }
+        });
+        let mut forces = [[0.; 3]; 8];
+        forces[0] = [25., -3., 9.];
+        for i in [1, 3, 7, 1, 7, 5] {
+            forces[i][0] += load / 6.;
+        }
+        let problem = serial::Problem {
+            nodes: &nodes,
+            tets: &tets,
+            fixed: &fixed,
+            forces: &forces,
+            young_mpa: 200000.,
+            poisson,
+        };
+        let mut u = [[0.; 3]; 8];
+        let mut reactions = [[0.; 3]; 8];
+        let mut stresses = [[0.; 6]; 6];
+        let (_, relative, status) = problem
+            .solve(&mut u, &mut reactions, &mut stresses, 1e-11, 100)
+            .unwrap();
+        assert_eq!(status, 0);
+        assert!(relative <= 1e-11);
+        let sigma = load / 100.;
+        let eps = sigma / problem.young_mpa;
+        for i in 0..8 {
+            let [x, y, z] = nodes[i];
+            near_array(
+                u[i],
+                [eps * x, -poisson * eps * y, -poisson * eps * z],
+                1e-12,
+            );
+            for k in 0..3 {
+                if !fixed[i][k] {
+                    assert_eq!(reactions[i][k], 0.);
+                }
+            }
+        }
+        for s in stresses {
+            near_array(s, [sigma, 0., 0., 0., 0., 0.], 1e-8);
+            near(von_mises(s), sigma.abs(), 1e-8);
+        }
+        check_balance(&nodes, &forces, &reactions);
+        near(0.5 * pcg::dot(&u, &forces), 0.5 * load * eps * 100., 1e-9);
+    }
+}
+
+const UNIT: serial::Problem<'static> = serial::Problem {
+    nodes: &[[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+    tets: &[[0, 1, 2, 3]],
+    fixed: &[
+        [true; 3],
+        [false, true, true],
+        [false, false, true],
+        [false; 3],
+    ],
+    forces: &[[0.; 3], [4., 0., 0.], [7., 5., 0.], [9., 8., 6.]],
+    young_mpa: 1000.,
+    poisson: 0.25,
+};
+
+#[test]
+fn serial_mixed_tractions_recover_independent_shear_and_normal_fields() {
+    let mut u = [[0.; 3]; 4];
+    let mut reactions = [[0.; 3]; 4];
+    let mut stresses = [[0.; 6]; 1];
+    let (_, relative, status) = UNIT
+        .solve(&mut u, &mut reactions, &mut stresses, 1e-12, 20)
+        .unwrap();
+    assert_eq!(status, 0);
+    assert!(relative <= 1e-12);
+    // Each unit-simplex face normal to an axis distributes sigma * n / 6
+    // to the corresponding vertex. Recover strain by isotropic compliance.
+    near_array(stresses[0], [24., 30., 36., 42., 48., 54.], 1e-11);
+    near_array(u[1], [0.0075, 0., 0.], 1e-14);
+    near_array(u[2], [0.105, 0.015, 0.], 1e-14);
+    near_array(u[3], [0.135, 0.12, 0.0225], 1e-14);
+    near_array(reactions[0], [-20., -20., -23.], 1e-12);
+    near_array(reactions[1], [0., 7., 9.], 1e-12);
+    near_array(reactions[2], [0., 0., 8.], 1e-12);
+    check_balance(UNIT.nodes, UNIT.forces, &reactions);
+}
+
+#[test]
+fn serial_rejects_bad_geometry_supports_fields_materials_and_limits() {
+    let mut u = [[0.; 3]; 4];
+    let mut r = [[0.; 3]; 4];
+    let mut s = [[0.; 6]; 1];
+    for problem in [
+        serial::Problem {
+            tets: &[[0, 1, 2, 4]],
+            ..UNIT
+        },
+        serial::Problem {
+            tets: &[[0, 2, 1, 3]],
+            ..UNIT
+        },
+        serial::Problem {
+            tets: &[[0, 1, 2, 2]],
+            ..UNIT
+        },
+        serial::Problem {
+            fixed: &[[false; 3]; 4],
+            ..UNIT
+        },
+        // Six locked components at only two points still allow rotation about their line.
+        serial::Problem {
+            fixed: &[[true; 3], [true; 3], [false; 3], [false; 3]],
+            ..UNIT
+        },
+        serial::Problem {
+            forces: &[[0.; 3]; 4],
+            ..UNIT
+        },
+        serial::Problem {
+            forces: &[[1.; 3], [0.; 3], [0.; 3], [0.; 3]],
+            ..UNIT
+        },
+        serial::Problem {
+            forces: &[[f64::NAN; 3]; 4],
+            ..UNIT
+        },
+        serial::Problem {
+            forces: &[],
+            ..UNIT
+        },
+        serial::Problem {
+            young_mpa: 0.,
+            ..UNIT
+        },
+        serial::Problem {
+            young_mpa: f64::INFINITY,
+            ..UNIT
+        },
+        serial::Problem {
+            poisson: 0.5,
+            ..UNIT
+        },
+        serial::Problem {
+            poisson: -1.,
+            ..UNIT
+        },
+        serial::Problem {
+            poisson: f64::NAN,
+            ..UNIT
+        },
+    ] {
+        assert!(problem.solve(&mut u, &mut r, &mut s, 1e-10, 10).is_err());
+    }
+    assert!(UNIT.solve(&mut u, &mut r, &mut [], 1e-10, 10).is_err());
+    assert!(UNIT.solve(&mut u, &mut r, &mut s, 1e-10, 0).is_err());
+    assert!(UNIT.solve(&mut u, &mut r, &mut s, f64::NAN, 5).is_err());
+    u[0][1] = f64::INFINITY;
+    assert!(UNIT.solve(&mut u, &mut r, &mut s, 1e-10, 5).is_err());
+    u[0][1] = 0.;
+    let (n, residual, status) = UNIT.solve(&mut u, &mut r, &mut s, 1e-12, 1).unwrap();
+    assert_eq!((n, status), (1, 1));
+    assert!(residual > 1e-12);
+    let disconnected = serial::Problem {
+        nodes: &[
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [2., 2., 2.],
+        ],
+        fixed: &[[true; 3]; 5],
+        forces: &[[1.; 3]; 5],
+        ..UNIT
+    };
+    assert!(disconnected
+        .solve(&mut [[0.; 3]; 5], &mut [[0.; 3]; 5], &mut s, 1e-8, 10)
+        .is_err());
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "builds with the pinned native Rattle toolchain on Apple Silicon"]
+fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wrapper = std::env::var_os("RATTLE_MAC")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| core.join("../../tools/rattle/rattle-mac"));
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = tmp.path().join("serial");
+    let build = Command::new(wrapper)
+        .arg(core.join("src/main.rt"))
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .unwrap();
+    assert!(build.success());
+    // The executable checks every bar node and element before printing.
+    assert!(Command::new(&binary).status().unwrap().success());
+    let run = |input: &str| {
+        let mut child = Command::new(&binary)
+            .arg("--stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let input = "4 1 1e3 0.25 1e-12 20\n\
+                 0 0 0 1 1 1 0 0 0\n\
+                 1 0 0 0 1 1 4 0 0\n\
+                 0 1 0 0 0 1 7 5 0\n\
+                 0 0 1 0 0 0 9 8 6\n\
+                 0 1 2 3\n";
+    let result = run(input);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let response = String::from_utf8(result.stdout).unwrap();
+    let rows: Vec<_> = response.lines().collect();
+    assert_eq!(rows.len(), 6);
+    let numbers = |line: &str| {
+        line.split_whitespace()
+            .skip(2)
+            .map(|s| s.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(rows[0].starts_with("solution "));
+    assert!(numbers(rows[0])[0] <= 1e-12);
+    assert!(rows[4].starts_with("node 3 "));
+    near_array(
+        numbers(rows[4]).try_into().unwrap(),
+        [0.135, 0.12, 0.0225, 0., 0., 0.],
+        1e-14,
+    );
+    assert!(rows[5].starts_with("tet 0 "));
+    let stress = numbers(rows[5]);
+    near_array(
+        stress[..6].try_into().unwrap(),
+        [24., 30., 36., 42., 48., 54.],
+        1e-11,
+    );
+    near(stress[6], 21060f64.sqrt(), 1e-11);
+    for invalid in [
+        input.replace("0 1 2 3", "0 1 3 2"),
+        input.replace("1e-12 20", "1e-12 1"),
+        input.replace("0 1 2 3", "0 1 2 4"),
+        input.replace("1e3", "nan"),
+        input.replace("0 1 2 3", ""),
+        format!("{input}extra\n"),
+    ] {
+        let rejected = run(&invalid);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        assert!(!rejected.stderr.is_empty());
     }
 }
