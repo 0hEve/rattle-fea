@@ -210,6 +210,20 @@ impl UiTest {
         self.click_n(text, 0);
     }
 
+    fn visible_text(&mut self) -> Vec<String> {
+        self.frame(vec![]);
+        self.frame(vec![])
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(t) if s.clip_rect.contains(t.visual_bounding_rect().center()) => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn click_n(&mut self, text: &str, occurrence: usize) {
         self.frame(vec![]);
         let output = self.frame(vec![]);
@@ -368,6 +382,53 @@ fn solved_field_and_component_selection_keep_the_same_solution() {
     ui.screen = vec2(820., 520.);
     ui.click("Peak von Mises");
     assert_eq!(ui.app.display.field, Field::VonMises);
+    ui.click("von Mises · MPa");
+    ui.click("Max principal · MPa");
+    assert_eq!(ui.app.display.field, Field::PrincipalMax);
+    ui.click("Max principal · MPa");
+    ui.click("Min principal · MPa");
+    assert_eq!(ui.app.display.field, Field::PrincipalMin);
+    assert!(ui.visible_text().iter().any(|label| label == "Iteration"));
+    assert_eq!(ui.app.doc.generation, generation);
+}
+
+#[test]
+fn expanded_results_show_the_solved_yield_ratio_and_moments_about_node_zero() {
+    let mut ui = UiTest::new();
+    ui.screen = vec2(820., 1200.);
+    // Translate the cantilever so a hard-coded zero origin would be visible.
+    let mesh = std::sync::Arc::get_mut(&mut ui.app.doc.meshed.as_mut().unwrap().mesh).unwrap();
+    mesh.grid = None;
+    for point in &mut mesh.nodes {
+        for (x, shift) in point.iter_mut().zip([10., -15., 30.]) {
+            *x += shift;
+        }
+    }
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    let initial = ui.visible_text();
+    assert!(initial.iter().any(|s| s == "Force balance · N"));
+    assert!(!initial.iter().any(|s| s == "Moment balance · N·mm"));
+    ui.click("Yield and moment balance");
+    let expanded = ui.visible_text();
+    let summary = &ui.app.doc.solution.as_ref().unwrap().summary;
+    for label in [
+        "Yield ratio",
+        "Moment balance · N·mm",
+        "Origin XYZ · mm",
+        "10, -15, 30",
+        "-6000",
+        "60000",
+        "-60000",
+    ] {
+        assert!(expanded.iter().any(|s| s == label), "missing {label}");
+    }
+    assert!(expanded.contains(&number(summary.yield_ratio.unwrap())));
+    ui.app.doc.study.material.yield_mpa = None;
+    ui.app.doc.inputs_changed();
+    ui.app.solve();
+    finish(&mut ui.app.doc).unwrap();
+    assert!(ui.visible_text().iter().any(|s| s == "No reference set"));
 }
 
 #[test]
@@ -514,6 +575,25 @@ fn picking_the_solved_surface_uses_face_id_and_probes_the_current_mesh() {
         Some(mesh.faces[doc.face_index().unwrap()].id.as_str())
     );
     assert_eq!(ui.app.tab, Tab::Faces);
+    let stress = doc.solution.as_ref().unwrap().stress[element];
+    let m = &doc.study.material;
+    let strain = rattle_core::elastic_strain(stress, m.young_mpa, m.poisson);
+    ui.screen = vec2(820., 1200.);
+    let labels = ui.visible_text();
+    for (label, value) in ["Max principal", "Middle principal", "Min principal"]
+        .into_iter()
+        .zip(rattle_core::principal_stresses(stress))
+    {
+        let pair = [label.to_owned(), number(value)];
+        assert!(labels.windows(2).any(|w| w == pair), "missing {pair:?}");
+    }
+    assert!(labels
+        .windows(2)
+        .any(|w| w == ["Stress · MPa", "Strain · mm/mm"]));
+    for (i, axis) in ["XX", "YY", "ZZ", "XY", "YZ", "ZX"].into_iter().enumerate() {
+        let row = [axis.to_owned(), number(stress[i]), number(strain[i])];
+        assert!(labels.windows(3).any(|w| w == row), "missing {row:?}");
+    }
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use rattle_core::V3;
 
 impl Desktop {
     pub(super) fn results(&mut self, ui: &mut Ui) {
@@ -87,8 +88,38 @@ impl Desktop {
         detail(ui, "Iterations", count(s.iterations));
         ui.label(RichText::new(&s.backend).color(DIM).size(12.0));
         section(ui, "Force balance · N");
-        force_balance(ui, s);
-        detail(ui, "Strain energy · N mm", number(s.strain_energy_n_mm));
+        balance(ui, "N", s.applied_n, s.reaction_n, s.imbalance_n);
+        detail(ui, "Strain energy · N·mm", number(s.strain_energy_n_mm));
+        ui.separator();
+        CollapsingHeader::new(
+            RichText::new("Yield and moment balance")
+                .strong()
+                .color(TEXT),
+        )
+        .show_unindented(ui, |ui| {
+            if let Some(reference) = self.doc.study.material.yield_mpa {
+                detail(ui, "Reference yield · MPa", number(reference));
+                detail(
+                    ui,
+                    "Yield ratio",
+                    s.yield_ratio
+                        .map(number)
+                        .unwrap_or_else(|| "Out of range".into()),
+                );
+                ui.weak("Peak von Mises stress divided by the reference yield strength.");
+            } else {
+                detail(ui, "Yield ratio", "No reference set");
+            }
+            section(ui, "Moment balance · N·mm");
+            detail(ui, "Origin XYZ · mm", vector(s.moment_origin_mm));
+            balance(
+                ui,
+                "N·mm",
+                s.applied_moment_n_mm,
+                s.reaction_moment_n_mm,
+                s.imbalance_moment_n_mm,
+            );
+        });
         ui.add_space(6.0);
         ui.weak("Pick a surface to inspect a node and its adjacent element. Check stress peaks by refining the mesh.");
         if inspect_warnings {
@@ -114,26 +145,62 @@ impl Desktop {
             section(ui, &format!("Element {element} · MPa"));
             let stress = solution.stress[element];
             detail(ui, "von Mises", number(rattle_core::von_mises(stress)));
-            for (key, value) in ["XX", "YY", "ZZ", "XY", "YZ", "ZX"].into_iter().zip(stress) {
-                detail(ui, key, number(value));
+            for (label, value) in ["Max principal", "Middle principal", "Min principal"]
+                .into_iter()
+                .zip(rattle_core::principal_stresses(stress))
+            {
+                detail(ui, label, number(value));
             }
-            ui.weak("Raw stress in the selected tetrahedron. Node coordinates are undeformed.");
+            let m = &self.doc.study.material;
+            let strain = rattle_core::elastic_strain(stress, m.young_mpa, m.poisson);
+            component_table(
+                ui,
+                ["XX", "YY", "ZZ", "XY", "YZ", "ZX"],
+                &[("Stress · MPa", stress), ("Strain · mm/mm", strain)],
+                "",
+            );
+            ui.weak("Raw element values. XY, YZ and ZX use engineering shear strain. Node coordinates are undeformed.");
         } else {
             detail(ui, "Element", element);
         }
     }
 }
 
-fn force_balance(ui: &mut Ui, summary: &rattle_core::Summary) {
-    let columns = [
-        ("Applied", summary.applied_n),
-        ("Reaction", summary.reaction_n),
-        ("Imbalance", summary.imbalance_n),
-    ];
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), Sense::hover());
+fn balance(ui: &mut Ui, unit: &str, applied: V3, reaction: V3, imbalance: V3) {
+    component_table(
+        ui,
+        ["X", "Y", "Z"],
+        &[
+            ("Applied", applied),
+            ("Reaction", reaction),
+            ("Imbalance", imbalance),
+        ],
+        unit,
+    );
+}
+
+fn component_table<const N: usize>(
+    ui: &mut Ui,
+    axes: [&str; N],
+    columns: &[(&str, [f64; N])],
+    unit: &str,
+) {
+    let size = vec2(ui.available_width(), 22.0 * (N + 1) as f32);
+    let (r, response) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter();
-    let w = (r.width() - 13.0) / 3.0;
-    for (row, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
+    let gutter = 5.0 + 8.0 * axes[0].len() as f32;
+    let w = (r.width() - gutter) / columns.len() as f32;
+    let right = |i| r.left() + gutter + w * (i + 1) as f32;
+    for (i, (name, _)) in columns.iter().enumerate() {
+        p.text(
+            pos2(right(i), r.top() + 10.0),
+            Align2::RIGHT_CENTER,
+            name,
+            FontId::proportional(11.5),
+            DIM,
+        );
+    }
+    for (row, axis) in axes.into_iter().enumerate() {
         let y = r.top() + 33.0 + row as f32 * 22.0;
         p.text(
             pos2(r.left(), y),
@@ -143,22 +210,14 @@ fn force_balance(ui: &mut Ui, summary: &rattle_core::Summary) {
             DIM,
         );
         for (i, (name, values)) in columns.iter().enumerate() {
-            let x = r.left() + 13.0 + w * (i + 1) as f32;
-            if row == 0 {
-                p.text(
-                    pos2(x, r.top() + 10.0),
-                    Align2::RIGHT_CENTER,
-                    name,
-                    FontId::proportional(11.5),
-                    DIM,
-                );
-            }
             let value = values[row];
             let text = number(value);
             let font = FontId::monospace(11.5_f32.min((w - 3.0) / (text.len() as f32 * 0.62)));
-            let cell = p.text(pos2(x, y), Align2::RIGHT_CENTER, text, font, TEXT);
-            ui.interact(cell, ui.id().with(("force", i, row)), Sense::hover())
-                .on_hover_text(format!("{name} {axis}   {value} N"));
+            let cell = p.text(pos2(right(i), y), Align2::RIGHT_CENTER, text, font, TEXT);
+            ui.interact(cell, response.id.with((i, row)), Sense::hover())
+                .on_hover_ui(|ui| {
+                    ui.label(format!("{name} {axis}   {value} {unit}").trim_end());
+                });
         }
     }
 }

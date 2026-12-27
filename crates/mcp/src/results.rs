@@ -9,6 +9,8 @@ enum Field {
     Displacement(Option<usize>),
     Reaction(Option<usize>),
     Stress(usize),
+    Principal(usize),
+    Strain(usize),
     VonMises,
 }
 
@@ -28,6 +30,15 @@ const FIELDS: &[(&str, Field)] = &[
     ("xy_mpa", Field::Stress(3)),
     ("yz_mpa", Field::Stress(4)),
     ("zx_mpa", Field::Stress(5)),
+    ("principal_max_mpa", Field::Principal(0)),
+    ("principal_mid_mpa", Field::Principal(1)),
+    ("principal_min_mpa", Field::Principal(2)),
+    ("strain_xx", Field::Strain(0)),
+    ("strain_yy", Field::Strain(1)),
+    ("strain_zz", Field::Strain(2)),
+    ("gamma_xy", Field::Strain(3)),
+    ("gamma_yz", Field::Strain(4)),
+    ("gamma_zx", Field::Strain(5)),
 ];
 
 pub fn fields() -> Vec<&'static str> {
@@ -38,7 +49,9 @@ pub fn fields() -> Vec<&'static str> {
 /// than limit; always advance by the actual number emitted.
 pub fn page(args: &Value, total: usize, mut row: impl FnMut(usize) -> Value) -> Result<Value> {
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-    let limit = args["limit"].as_u64().unwrap_or(8) as usize;
+    // Solved element rows contain two tensors and the three principal values.
+    let default_limit = if args["table"] == "elements" { 6 } else { 8 };
+    let limit = args["limit"].as_u64().unwrap_or(default_limit) as usize;
     if offset > total {
         return Err(Failure::invalid("offset exceeds total").with("total", total));
     }
@@ -71,6 +84,11 @@ pub fn centroid(mesh: &Mesh, id: usize) -> V3 {
 
 pub fn tensor([xx, yy, zz, xy, yz, zx]: core::Tensor) -> Value {
     json!({"xx":xx,"yy":yy,"zz":zz,"xy":xy,"yz":yz,"zx":zx})
+}
+
+fn strain(job: &Job, stress: core::Tensor) -> core::Tensor {
+    let m = &job.snapshot.study.material;
+    core::elastic_strain(stress, m.young_mpa, m.poisson)
 }
 
 fn magnitude([x, y, z]: V3) -> f64 {
@@ -106,33 +124,36 @@ impl Selection {
             })
             .transpose()?;
         let mut ids = if let Some(face) = face {
-            if table == "warnings" {
-                return Err(Failure::invalid("Warnings cannot be filtered by face"));
-            }
-            let mut include = vec![false; size];
-            for (i, facet) in mesh
+            let facets = mesh
                 .facets
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| f.face as usize == face)
-            {
-                match table {
-                    "elements" => include[facet.owner as usize] = true,
-                    "facets" => include[i] = true,
-                    _ => {
+                .filter(|(_, f)| f.face as usize == face);
+            Some(match table {
+                "warnings" => return Err(Failure::invalid("Warnings cannot be filtered by face")),
+                "elements" => {
+                    // Store only surface owners, even on a mesh with millions of interior tets.
+                    let mut owners = Vec::with_capacity(mesh.faces[face].triangles);
+                    owners.extend(facets.map(|(_, f)| f.owner as usize));
+                    owners.sort_unstable();
+                    owners.dedup();
+                    owners
+                }
+                "facets" => facets.map(|(i, _)| i).collect(),
+                _ => {
+                    let mut include = vec![false; size];
+                    for (_, facet) in facets {
                         for n in facet.nodes {
                             include[n as usize] = true;
                         }
                     }
+                    include
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &yes)| yes.then_some(i))
+                        .collect()
                 }
-            }
-            Some(
-                include
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &yes)| yes.then_some(i))
-                    .collect::<Vec<_>>(),
-            )
+            })
         } else {
             None
         };
@@ -215,6 +236,8 @@ pub fn rows(job: &Job, args: &Value) -> Result<Value> {
                 let stress = solution.stress[id];
                 row["stress_mpa"] = tensor(stress);
                 row["von_mises_mpa"] = json!(core::von_mises(stress));
+                row["principal_mpa"] = json!(core::principal_stresses(stress));
+                row["engineering_strain"] = tensor(strain(job, stress));
             }
             _ => (),
         }
@@ -236,7 +259,7 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
     let table = match component {
         Field::Displacement(_) => "nodes",
         Field::Reaction(_) => "reactions",
-        Field::Stress(_) | Field::VonMises => "elements",
+        Field::Stress(_) | Field::Principal(_) | Field::Strain(_) | Field::VonMises => "elements",
     };
     let selection = Selection::new(&job.snapshot, &solution, table, args)?;
     if selection.count == 0 {
@@ -267,6 +290,8 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
                 axis.map_or_else(|| magnitude(r), |a| r[a])
             }
             Field::Stress(axis) => solution.stress[id][axis],
+            Field::Principal(axis) => core::principal_stresses(solution.stress[id])[axis],
+            Field::Strain(axis) => strain(job, solution.stress[id])[axis],
             Field::VonMises => core::von_mises(solution.stress[id]),
         };
         if value < min.0 {
