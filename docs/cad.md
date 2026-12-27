@@ -87,6 +87,27 @@ tetrahedron and outward winding. On a bore, outward points into the hole. Its
 average normal can be nearly zero even though all individual triangles have
 well-defined outward normals.
 
+### Saved face checks
+
+The desktop and MCP save one `face_checks` entry for each distinct STEP or
+STL face used by a support, force or pressure. Each entry contains the face
+`id`, `area_mm2`, `center_mm`, `min_mm`, `max_mm` and mean outward `normal`.
+Gravity has no face. Blocks and studies without face assignments omit the
+array. Older studies still work by ID alone. Inspect those assignments before
+saving to establish the first set of checks.
+
+On reopen and before solving, the core compares the measurements for each
+saved ID still in use. It allows up to 3% of the saved area, and 0.02 per
+mean normal component, including on bores with nearly zero mean normal. For
+each axis, the center and both bounds can move by up to 1% of the face's
+saved span along that axis, with a minimum tolerance of 0.000001 mm. This
+allows small changes in the triangles approximating a curve while keeping
+the position of a flat end face tightly constrained.
+
+A missing or changed face requires inspection and reselection. Different
+surfaces can have similar measurements, and unassigned features can change
+without affecting these checks. Review the geometry after replacing a file.
+
 The [original examples](../examples/cad) make useful inspection checks.
 
 * `bar.step`, `bar.stl` and `bar-binary.stl` span 100 × 10 × 10 mm. The x end

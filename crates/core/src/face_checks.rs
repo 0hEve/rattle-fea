@@ -2,7 +2,7 @@
 use crate::{Face, Geometry, Load, Mesh, Study, V3};
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Measurements of one selected face, independent of the triangulation count.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -33,12 +33,10 @@ impl FaceCheck {
     fn verify(&self, face: &Face) -> Result<()> {
         // Curved patches change slightly as surface triangles are refined.
         // Scale each axis separately so nearby parallel planes stay distinct.
-        let changed = if !(self.area_mm2.is_finite()
+        let area_matches = self.area_mm2.is_finite()
             && self.area_mm2 > 0.
-            && (face.area_mm2 - self.area_mm2).abs() <= 0.03 * self.area_mm2)
-        {
-            "area"
-        } else if !(0..3).all(|k| {
+            && (face.area_mm2 - self.area_mm2).abs() <= 0.03 * self.area_mm2;
+        let position_matches = (0..3).all(|k| {
             let span = self.max_mm[k] - self.min_mm[k];
             let tol = (0.01 * span).max(1e-6);
             span.is_finite()
@@ -46,7 +44,10 @@ impl FaceCheck {
                 && (face.center_mm[k] - self.center_mm[k]).abs() <= tol
                 && (face.min_mm[k] - self.min_mm[k]).abs() <= tol
                 && (face.max_mm[k] - self.max_mm[k]).abs() <= tol
-        }) {
+        });
+        let changed = if !area_matches {
+            "area"
+        } else if !position_matches {
             "center or bounds"
         } else if !(0..3).all(|k| (face.normal[k] - self.normal[k]).abs() <= 0.02) {
             "mean normal"
@@ -61,6 +62,28 @@ impl FaceCheck {
 }
 
 impl Study {
+    /// Face IDs in use, including repeated assignments and excluding gravity.
+    pub fn assigned_face_ids(&self) -> impl Iterator<Item = &str> {
+        let loads = self.loads.iter().filter_map(|load| match load {
+            Load::Force { face, .. } | Load::Pressure { face, .. } => Some(face.as_str()),
+            Load::Gravity { .. } => None,
+        });
+        self.constraints
+            .iter()
+            .map(|c| c.face.as_str())
+            .chain(loads)
+    }
+
+    /// Once the last assignment on an ID is removed, a later pick is fresh.
+    pub fn discard_unused_face_checks(&mut self) {
+        if !self.face_checks.is_empty() {
+            let mut checks = std::mem::take(&mut self.face_checks);
+            let active: HashSet<_> = self.assigned_face_ids().collect();
+            checks.retain(|c| active.contains(c.id.as_str()));
+            self.face_checks = checks;
+        }
+    }
+
     /// Check saved measurements only for IDs still in use. A new pick or a
     /// legacy study has no measurements yet and still gets normal ID validation.
     pub fn verify_face_checks(&self, mesh: &Mesh) -> Result<()> {
@@ -85,17 +108,8 @@ impl Study {
     }
 
     fn checked_faces<'a>(&self, mesh: &'a Mesh) -> Result<Vec<&'a Face>> {
-        let loads = self.loads.iter().filter_map(|load| match load {
-            Load::Force { face, .. } | Load::Pressure { face, .. } => Some(face.as_str()),
-            Load::Gravity { .. } => None,
-        });
-        let mut selected: HashMap<_, Option<&FaceCheck>> = self
-            .constraints
-            .iter()
-            .map(|c| c.face.as_str())
-            .chain(loads)
-            .map(|id| (id, None))
-            .collect();
+        let mut selected: HashMap<_, Option<&FaceCheck>> =
+            self.assigned_face_ids().map(|id| (id, None)).collect();
         for check in &self.face_checks {
             if let Some(slot) = selected.get_mut(check.id.as_str()) {
                 ensure!(
@@ -107,6 +121,9 @@ impl Study {
         }
         let mut faces = Vec::with_capacity(selected.len());
         for face in &mesh.faces {
+            if selected.is_empty() {
+                break;
+            }
             if let Some(check) = selected.remove(face.id.as_str()) {
                 if let Some(check) = check {
                     check.verify(face)?;

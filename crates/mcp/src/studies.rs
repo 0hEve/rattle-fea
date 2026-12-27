@@ -79,11 +79,12 @@ impl Snapshot {
         faces::check(&model.mesh, args)?;
         // The immutable revision is also what write(study_json) serializes.
         // Validate existing picks before recording new ones, including on open.
+        let checked = !study.face_checks.is_empty();
         study.capture_face_checks(&model.mesh).map_err(|error| {
             Failure::new(
-                "reselect_faces",
+                if checked { "reselect_faces" } else { "invalid_setup" },
                 format!("{error:#}"),
-                "Retry without solve, with constraints:[] and loads:[]. Inspect faces, then use study_edit to reselect.",
+                "Retry with empty constraints and loads and omit solve, wait_ms and request_key. Inspect faces, then use study_edit to reselect.",
             )
         })?;
         let boundary = if study.constraints.is_empty() && study.loads.is_empty() {
@@ -318,7 +319,8 @@ impl Server {
                 .workspace
                 .resolve(Path::new(path), None)
                 .map_err(Failure::file)?;
-            let study = self.workspace.study(&path).map_err(Failure::file)?;
+            let mut study = self.workspace.study(&path).map_err(Failure::file)?;
+            study.discard_unused_face_checks();
             file = Some(path);
             study
         } else if let Some(geometry) = args.get("geometry") {

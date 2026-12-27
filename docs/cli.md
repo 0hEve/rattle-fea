@@ -62,6 +62,12 @@ absolute executable path if needed. Block examples run without Gmsh.
    `locked_dofs` (restrained displacement components), `loaded_nodes` and
    warnings. A successful preflight cannot guarantee solver convergence.
 
+If a [saved face check](cad.md#saved-face-checks) fails, `validate`, `deck`
+and `solve` stop. Use `inspect` on the same JSON to find the current faces.
+After confirming each affected assignment, update its ID and replace the
+matching `face_checks` entry with the new face measurements from `inspect`,
+omitting `triangles`. The desktop or MCP can also save a fresh set of checks.
+
 The [STEP bar](../examples/bar-step.json) and [STL bar](../examples/bar-stl.json)
 use the same load and reference values as the small block below. Inspect
 the end faces before solving, especially when changing Gmsh versions.

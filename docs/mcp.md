@@ -253,6 +253,14 @@ saves relative references below that directory and authorized absolute paths
 otherwise. A private copy pins geometry while a study is open. If the original
 changes, saving fails until the source is restored or reopened.
 
+For CAD, `study_json` includes [geometric checks](cad.md#saved-face-checks)
+for the current supports and surface loads. If a saved ID now describes a
+different surface, `study_open` returns `reselect_faces` before starting a
+solve. Reopen for inspection with
+`{"study_path":"bar.json","constraints":[],"loads":[]}`. Query `faces`,
+apply the confirmed setup with `study_edit` (including any gravity load),
+then save a new study. Editing a force magnitude alone keeps its face check.
+
 Other relative paths use the first root. Absolute paths must fall inside an
 authorized root. Parent traversal, symlinks, Windows reparse points, special
 files and mismatched extensions are rejected. Only `overwrite:true` allows

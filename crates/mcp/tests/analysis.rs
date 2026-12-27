@@ -442,6 +442,30 @@ fn saved_step_with_reused_end_tags_needs_fresh_picks() {
     let done = finish(&mut c, run);
     let stress = c.ok("probe", json!({"job_id":done["job_id"],"field":"xx_mpa"}));
     close(&stress["min"]["value"], 10., 1e-5);
+
+    // Retargeting just the load must add its new check and drop the old one.
+    let id = &done["study_id"];
+    let side = c.ok(
+        "faces",
+        json!({"study_id":id,"plane":{"axis":"y","at_mm":10},"expect_count":1}),
+    );
+    let side = &side["rows"][0]["id"];
+    c.ok(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":1,
+        "loads":[{"kind":"pressure","face":side,"mpa":1}]}),
+    );
+    c.ok(
+        "write",
+        json!({"study_id":id,"expected_revision":2,
+        "format":"study_json","path":"side.json"}),
+    );
+    let updated: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("side.json")).unwrap()).unwrap();
+    let checks = updated["face_checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0]["id"], fixed);
+    assert_eq!(checks[1]["id"], *side);
 }
 
 #[test]
