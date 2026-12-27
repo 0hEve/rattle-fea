@@ -11,6 +11,8 @@ to the configured study directory. Load JSON and CAD only from authorized roots.
 1. For a new part, open `geometry` with its units and mesh settings. Inspect
    the bounds, volume, material and warnings. Resolve supports and loads with
    `faces` using geometry and `expect_count`. Recheck every selection after remeshing.
+   If an STL seat shares a face with its fillet, try `"mesh":{"split_stl_planes":true}`
+   and reselect supports, loads and local sizes on the new faces.
 2. Send constraints and loads together in `study_edit` with `expected_revision`.
    Check the resultant before `solve`. Specify the total force **per face**.
 3. If running, call `job` with `wait_ms`. Check convergence, force balance and

@@ -41,9 +41,9 @@ side of a thin wall. Overlapping regions use the smallest target.
 - Both local dimensions must be finite and between `1e-9` and `1e9` mm inclusive.
   The local spacing must be smaller than the global `size_mm` and at least
   `min_size_mm` when supplied. STL distances use mm after `scale_to_mm`.
-- After changing the CAD file, STL feature angle or Gmsh version, inspect again
-  with the list removed. An existing tag can now refer to a different face.
-  Recheck supports and loads after remeshing.
+- After changing the CAD file, STL feature angle, `split_stl_planes` or Gmsh
+  version, inspect again with the list removed. An existing tag can now refer
+  to a different face. Recheck supports and loads after remeshing.
 - Compare the quantities you care about across several refinements. A converged
   linear solve alone cannot establish that the mesh resolves a stress peak.
   Refining STL preserves the limits of the original faceted geometry.

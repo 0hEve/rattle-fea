@@ -486,9 +486,12 @@ fn import_solve_and_confirm_cad_remesh() {
             path,
             stl,
             scale: None,
-            size: 4.0,
+            mesh: MeshSettings::default(),
         });
+        let split = "Separate flat STL faces";
+        assert_eq!(ui.visible_text().iter().any(|s| s == split), stl);
         if stl {
+            ui.click(split);
             ui.click("Import and mesh");
             assert!(ui.app.doc.job.is_none());
             assert!(matches!(
@@ -518,6 +521,7 @@ fn import_solve_and_confirm_cad_remesh() {
         }
         ui.click("Import and mesh");
         finish(&mut ui.app.doc).unwrap();
+        assert_eq!(ui.app.doc.study.mesh.split_stl_planes, stl);
         let mesh = ui.app.doc.mesh().unwrap();
         let end = |sign: f64| {
             mesh.faces
@@ -548,18 +552,38 @@ fn import_solve_and_confirm_cad_remesh() {
         ui.app.doc.path = Some(saved.clone());
         ui.app.save(false).unwrap();
         let mut study = jobs::read_study(&saved).unwrap();
+        assert_eq!(study.mesh.split_stl_planes, stl);
         assert_eq!(study.face_checks.len(), 2);
         study
             .verify_face_checks(ui.app.doc.mesh().unwrap())
             .unwrap();
         ui.click("Mesh");
+        assert_eq!(ui.visible_text().iter().any(|s| s == split), stl);
         ui.click("Remesh");
         ui.click("Cancel");
         assert!(ui.app.doc.solution.is_some());
         assert_eq!(ui.app.doc.study.face_checks, study.face_checks);
-        ui.click("Remesh");
+        if stl {
+            ui.app.select_face(study.face_checks[1].id.clone());
+            ui.click("Add sizing");
+            ui.click("Apply and mesh");
+            ui.click("Keep assignments and mesh");
+            finish(&mut ui.app.doc).unwrap();
+            assert!(ui.app.doc.has_face_assignments());
+            assert_eq!(ui.app.doc.study.mesh.face_sizes.len(), 1);
+            ui.click(split);
+            ui.click("Apply and mesh");
+            assert!(!ui
+                .visible_text()
+                .iter()
+                .any(|s| s == "Keep assignments and mesh"));
+        } else {
+            ui.click("Remesh");
+        }
         ui.click("Clear assignments and mesh");
         finish(&mut ui.app.doc).unwrap();
+        assert!(!ui.app.doc.study.mesh.split_stl_planes);
+        assert!(ui.app.doc.study.mesh.face_sizes.is_empty());
         assert!(!ui.app.doc.has_face_assignments());
         assert!(ui.app.doc.study.face_checks.is_empty());
         assert!(ui.app.doc.solution.is_none());
@@ -592,6 +616,13 @@ fn import_solve_and_confirm_cad_remesh() {
         fresh
             .verify_face_checks(ui.app.doc.mesh().unwrap())
             .unwrap();
+        assert_eq!(fresh.mesh.split_stl_planes, stl);
+        ui.click("New block");
+        ui.click("Create and mesh");
+        finish(&mut ui.app.doc).unwrap();
+        assert!(!ui.app.settings.split_stl_planes);
+        ui.click("Mesh");
+        assert!(!ui.visible_text().iter().any(|s| s == split));
     }
 }
 

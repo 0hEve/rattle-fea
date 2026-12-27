@@ -25,6 +25,9 @@ without it.
 1. Choose **New block** for a blank study, or **Import** for a single STEP,
    STP or closed STL solid. STEP carries its units. For STL, select the source
    unit or enter the number of mm per source unit. For inches, use 25.4.
+   If a flat seat blends into a rounded edge, try
+   [**Separate flat STL faces**](cad.md#separate-flat-stl-patches) during
+   import or under **Mesh**. This option is off by default.
    Inspect the resulting bounds and volume under the geometry in **Model**.
 2. Select **Material**. Choose a [preset](materials.md) or edit the name,
    Young’s modulus in MPa, Poisson’s ratio, density in kg/m³ and optional
@@ -65,9 +68,10 @@ boundary into the interior. Unselected areas can become coarser. Turn on
 mesh edges to inspect the whole part after remeshing.
 
 Select a listed face to edit its values or **Remove sizing**. Use **Apply and
-mesh** to commit or **Revert** to discard the draft. Changing the geometry
-or STL feature angle clears local sizes on a successful remesh. If the source
-file changes externally, recheck face IDs before reusing a saved study.
+mesh** to commit or **Revert** to discard the draft. Changing the geometry,
+STL feature angle or **Separate flat STL faces** clears local sizes on a
+successful remesh. If the source file changes externally, recheck face IDs
+before reusing a saved study.
 You can remove a stale size from the list even when the mesh fails to load.
 Remesh before choosing a replacement face.
 
@@ -87,11 +91,11 @@ cover the saved measurements and the selections on screen, including unsaved
 assignments and local sizes. A failed check or cancellation leaves the current
 mesh, assignments and results in place.
 
-If the current mesh is missing, a face check already fails, or you change
-other settings such as the STL scale or feature angle, use **Cancel** or
-**Clear assignments and mesh**. Clearing removes supports, forces and
-pressures after the new mesh succeeds. Gravity stays in place. Inspect the
-new faces before reassigning loads or supports.
+If the current mesh is missing, a face check fails, or you change other
+settings such as the STL scale, feature angle or **Separate flat STL faces**,
+choose **Cancel** or **Clear assignments and mesh**. Clearing removes supports,
+forces and pressures after the new mesh succeeds. Gravity stays in place.
+Inspect the new faces before reassigning loads or supports.
 
 ## Inspect the solution
 

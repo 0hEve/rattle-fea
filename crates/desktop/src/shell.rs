@@ -174,7 +174,8 @@ impl Desktop {
     fn face_ids_changed(&self) -> bool {
         self.geometry != self.doc.study.geometry
             || (matches!(self.geometry, Geometry::Stl { .. })
-                && self.settings.feature_angle_deg != self.doc.study.mesh.feature_angle_deg)
+                && (self.settings.feature_angle_deg != self.doc.study.mesh.feature_angle_deg
+                    || self.settings.split_stl_planes != self.doc.study.mesh.split_stl_planes))
     }
 
     fn remesh(&mut self) {

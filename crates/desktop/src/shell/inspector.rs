@@ -14,6 +14,11 @@ fn file_label(ui: &mut Ui, path: &Path, study: Option<&Path>) {
         .on_hover_text(path.display().to_string());
 }
 
+pub(super) fn split_stl_planes(ui: &mut Ui, enabled: &mut bool) {
+    ui.checkbox(enabled, "Separate flat STL faces")
+        .on_hover_text("Keep flat seats and loading faces separate from adjoining fillets. Recheck face selections after meshing.");
+}
+
 impl Desktop {
     pub(super) fn inspector(&mut self, ui: &mut Ui) {
         let title = match self.tab {
@@ -191,6 +196,7 @@ impl Desktop {
                     "Feature angle · °",
                     value_field(&mut s.feature_angle_deg).speed(0.5),
                 );
+                split_stl_planes(ui, &mut s.split_stl_planes);
             }
             ui.checkbox(&mut s.optimize, "Optimize mesh");
         }

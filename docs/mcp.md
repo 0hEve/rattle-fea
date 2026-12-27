@@ -237,12 +237,19 @@ commit. The default is to commit.
   Preflight checks (`preflight`, `face_sizes`) return a null count because
   the mesh does not yet exist. Use the hint to adjust spacing and retry the
   same revision. A failed edit leaves the previous mesh intact.
+- If a flat STL seat and its fillet share one face, try
+  `"mesh":{"split_stl_planes":true}` on `study_open` or `study_edit`.
+  This [STL-only option](cad.md#separate-flat-stl-patches) defaults to false.
+  Switching it on or off can renumber faces. Clear `constraints` and `loads`
+  with `[]`, then use `faces` with
+  `point_mm` and `expect_count:1` to check the area and normal before reselecting.
 - On STEP and STL, `study_open` and `study_edit` accept [local sizes](local-sizing.md)
   for up to 32 distinct faces. For example, add
   `"face_sizes":[{"face":"step:7","size_mm":0.5,"distance_mm":4}]` to `mesh`
   to target 0.5 mm on that face and return to the global size 4 mm away.
   Supply the entire list to replace it or `[]` to clear it. Changing the STL
-  feature angle clears inherited sizes unless you supply a replacement list.
+  feature angle or `split_stl_planes` clears inherited sizes unless you
+  supply a replacement list.
   Local sizing disables Gmsh’s automatic boundary size propagation, so
   unselected areas can be coarser. Recheck them with `faces`.
 - Constraints and loads replace their respective arrays. Each accepts up to
@@ -260,7 +267,7 @@ commit. The default is to commit.
 - Remeshing a loaded STEP/STL model requires explicit constraints and loads,
   including when changing settings on reopen. To rediscover faces, clear
   both arrays with `[]` and query `faces` again. Recheck IDs whenever the
-  source, feature angle or mesher version changes.
+  source, STL classification settings or mesher version changes.
 
 ### Refine a checked CAD study
 

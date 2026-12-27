@@ -97,16 +97,21 @@ fn geometry_and_stl_classification_clear_only_the_candidate_sizes() {
         distance_mm: 8.0,
     });
     ui.app.go(Tab::Mesh);
-    for change_scale in [false, true] {
-        if change_scale {
+    for edit in [
+        |ui: &mut UiTest| ui.click("Separate flat STL faces"),
+        |ui: &mut UiTest| ui.app.settings.feature_angle_deg += 1.0,
+        |ui: &mut UiTest| {
             ui.app.go(Tab::Geometry);
             let Geometry::Stl { scale_to_mm, .. } = &mut ui.app.geometry else {
                 unreachable!()
             };
             *scale_to_mm = 25.4;
-        } else {
-            ui.app.settings.feature_angle_deg += 1.0;
-        }
+        },
+    ] {
+        edit(&mut ui);
+        let labels = ui.visible_text();
+        assert!(labels.iter().any(|s| s.contains("clear local face sizes")));
+        assert!(!labels.iter().any(|s| s == "Local face sizing"));
         ui.click("Apply and mesh");
         let Some(Dialog::Remesh {
             clear: OnMesh::Remesh(_, pending),

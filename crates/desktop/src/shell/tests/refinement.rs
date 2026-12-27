@@ -47,6 +47,7 @@ fn only_spacing_edits_with_a_current_checked_import_offer_to_keep_assignments() 
     assert!(doc.refinement(&geometry, &doc.study.mesh).is_none());
     for edit in [
         |s: &mut MeshSettings| s.feature_angle_deg = 5.,
+        |s: &mut MeshSettings| s.split_stl_planes = true,
         |s: &mut MeshSettings| s.optimize = !s.optimize,
         |s: &mut MeshSettings| s.max_nodes /= 2,
     ] {
