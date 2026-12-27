@@ -1,7 +1,7 @@
 mod common;
 use rattle_core::{
-    build_mesh, pcg, solve, Cancel, Constraint, Geometry, Load, MeshSettings, SolveOptions, Study,
-    V3,
+    build_mesh, pcg, prepare, serial, solve, Cancel, Constraint, Geometry, Load, Mesh,
+    MeshSettings, SolveOptions, Study, V3,
 };
 use std::cell::{Cell, RefCell};
 
@@ -16,7 +16,11 @@ fn sparse_cantilever_recovers_when_rounded_displacements_stall() -> anyhow::Resu
     cantilever(14, 1.25e-10, 500)
 }
 
-fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyhow::Result<()> {
+fn model(
+    nx: usize,
+    relative_tolerance: f64,
+    max_iterations: usize,
+) -> anyhow::Result<(Mesh, Study)> {
     let mut study = Study {
         geometry: Geometry::Block {
             size_mm: [150., 5., 2.5],
@@ -44,6 +48,11 @@ fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyh
     let mut mesh = build_mesh(&study.geometry, &study.mesh)?;
     // Exercise the same sparse path as a CAD mesh without requiring Gmsh.
     mesh.grid = None;
+    Ok((mesh, study))
+}
+
+fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyhow::Result<()> {
+    let (mesh, study) = model(nx, relative_tolerance, max_iterations)?;
     let solution = solve(&mesh, &study, &Cancel::new(false), &|_, _| {})?;
     assert!(solution.summary.relative_residual <= study.solver.relative_tolerance);
     assert!((solution.summary.reaction_n[1] - 5.).abs() < 1e-6);
@@ -54,6 +63,40 @@ fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyh
         solution.summary.iterations, solution.summary.relative_residual
     );
     assert!(relative <= study.solver.relative_tolerance, "{relative:e}");
+    Ok(())
+}
+
+#[test]
+fn standalone_cantilever_checks_element_forces_and_charges_the_last_step() -> anyhow::Result<()> {
+    let (mesh, study) = model(14, 1.25e-10, 500)?;
+    let boundary = prepare(&mesh, &study)?;
+    let problem = serial::Problem {
+        nodes: &mesh.nodes,
+        tets: &mesh.tets,
+        fixed: &boundary.fixed,
+        forces: &boundary.forces,
+        young_mpa: study.material.young_mpa,
+        poisson: study.material.poisson,
+    };
+    let mut x = vec![[0.; 3]; mesh.nodes.len()];
+    let mut reactions = x.clone();
+    let mut stress = vec![[0.; 6]; mesh.tets.len()];
+    let tol = study.solver.relative_tolerance;
+    let limit = study.solver.max_iterations;
+    let (used, relative, status) = problem
+        .solve(&mut x, &mut reactions, &mut stress, tol, limit)
+        .unwrap();
+    assert_eq!(status, 0, "residual {relative:e} after {used} steps");
+    assert!(used > 1 && used <= limit && relative <= tol);
+    let independent = common::field_residual(&mesh, &study, &x, &stress)?;
+    assert!(independent <= tol && (relative - independent).abs() < 1e-20);
+    assert!((reactions.iter().map(|r| r[1]).sum::<f64>() - 5.).abs() < 1e-6);
+
+    let (steps, residual, status) = problem
+        .solve(&mut x, &mut reactions, &mut stress, tol, used - 1)
+        .unwrap();
+    assert_eq!((steps, status), (used - 1, 1));
+    assert!(residual > tol);
     Ok(())
 }
 

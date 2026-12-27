@@ -103,20 +103,66 @@ def check_rejected(command, deck, reason):
         raise SystemExit(f"Expected rejection for {reason!r}, got {rejected}")
 
 
+def check_solution(command, deck, expected, absolute):
+    _, _, _, _, tolerance, limit = deck.splitlines()[0].split()
+    result = subprocess.run(
+        command, input=deck, text=True, stdout=subprocess.PIPE, check=True, timeout=30
+    )
+    header, *rows = [line.split() for line in result.stdout.splitlines()]
+    if (
+        len(header) != 3 or header[0] != "solution"
+        or not 0 < int(header[1]) <= int(limit) or not 0 <= float(header[2]) <= float(tolerance)
+    ):
+        raise SystemExit(f"Unexpected convergence record: {header}")
+    for row, reference in zip(rows, expected, strict=True):
+        if tuple(row[:2]) != reference[:2] or not all(
+            math.isclose(float(value), want, rel_tol=1e-10, abs_tol=absolute)
+            for value, want in zip(row[2:], reference[2:], strict=True)
+        ):
+            raise SystemExit(f"Expected {reference}, got {row}")
+    print(" ".join(header), flush=True)
+
+
+def check_column(command, cells, limit):
+    # One row of unit cubes. Symmetry planes permit Poisson contraction.
+    # A 1 MPa end traction is shared by the two triangles. An extra 7 N
+    # at the origin acts only on the support reaction.
+    nodes = []
+    expected = []
+    for x in range(cells + 1):
+        for z in range(2):
+            for y in range(2):
+                weight = (2 if y == z else 1) / 6
+                fx = weight if x == cells else (7 if x == y == z == 0 else 0)
+                rx = -weight - fx if x == 0 else 0
+                expected.append(
+                    ("node", str(len(nodes)), x / 1000, -y / 4000, -z / 4000, rx, 0, 0)
+                )
+                nodes.append(f"{x} {y} {z} {int(x == 0)} {int(y == 0)} {int(z == 0)} {fx} 0 0")
+    tets = []
+    for x in range(cells):
+        for first, second in [(4, 5), (5, 1), (1, 3), (3, 2), (2, 6), (6, 4)]:
+            expected.append(("tet", str(len(tets)), 1, 0, 0, 0, 0, 0, 1))
+            tets.append(" ".join(str(4 * x + i) for i in [0, first, second, 7]))
+
+    def deck(steps):
+        header = f"{len(nodes)} {len(tets)} 1000 0.25 1e-10 {steps}"
+        return "\n".join([header, *nodes, *tets, ""])
+
+    check_solution(command, deck(limit), expected, 1e-9)
+    check_rejected(command, deck(16), "status=1 iterations=16")
+    # Free the X translation. Large problems must pass the same preflight.
+    for i in range(4):
+        fields = nodes[i].split()
+        fields[3] = "0"
+        nodes[i] = " ".join(fields)
+    check_rejected(command, deck(limit), "supports leave a free rigid translation or rotation")
+
+
 def check_deck(executable):
     # Same mixed traction case as the Apple Silicon test in crates/core/tests/numerics.rs.
     deck = Path(__file__).with_name("mixed-tet.txt").read_text(encoding="ascii")
     command = [executable, "--stdin"]
-    result = subprocess.run(
-        command, input=deck, text=True, stdout=subprocess.PIPE, check=True, timeout=30
-    )
-    print(result.stdout, end="", flush=True)
-    header, *rows = [line.split() for line in result.stdout.splitlines()]
-    if (
-        len(header) != 3 or header[0] != "solution"
-        or not 0 < int(header[1]) <= 20 or not 0 <= float(header[2]) <= 1e-12
-    ):
-        raise SystemExit(f"Unexpected convergence record: {header}")
     expected = [
         ("node", "0", 0, 0, 0, -20, -20, -23),
         ("node", "1", 0.0075, 0, 0, 0, 7, 9),
@@ -124,13 +170,9 @@ def check_deck(executable):
         ("node", "3", 0.135, 0.12, 0.0225, 0, 0, 0),
         ("tet", "0", 24, 30, 36, 42, 48, 54, math.sqrt(21060)),
     ]
-    for row, reference in zip(rows, expected, strict=True):
-        if tuple(row[:2]) != reference[:2] or not all(
-            math.isclose(float(value), want, rel_tol=1e-10, abs_tol=1e-12)
-            for value, want in zip(row[2:], reference[2:], strict=True)
-        ):
-            raise SystemExit(f"Expected {reference}, got {row}")
-
+    check_solution(command, deck, expected, 1e-12)
+    check_column(command, 24, 40)
+    check_column(command, 256, 200)
     check_rejected(command, deck.replace("0 1 2 3", "0 1 2 4"), "invalid zero-based node index")
 
     # A clamped unit tet with +1 N at its tip used to converge even with a
@@ -150,7 +192,7 @@ def check_deck(executable):
         nodes = base + [f"{point} 0 0 0 0 0 0" for point in points]
         header = f"{len(nodes)} {1 + len(extra)} 200000 0 1e-12 20"
         check_rejected(command, "\n".join([header, *nodes, "0 1 2 3", *extra, ""]), reason)
-    print("Axial bar, mixed traction, invalid index and mesh topology checks passed")
+    print("Bar, mixed traction, columns, iteration limit, support and topology checks passed")
 
 
 def main():

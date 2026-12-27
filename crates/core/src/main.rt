@@ -3,6 +3,13 @@
 mod kernel;
 mod pcg;
 mod serial;
+mod serial_edges;
+mod sparse {
+    pub mod blocks;
+    pub mod transfer;
+}
+use sparse::blocks as serial_blocks;
+use sparse::transfer as serial_transfer;
 
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
