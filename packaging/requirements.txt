@@ -1,0 +1,5 @@
+# resvg wheels for arm64 macOS, x86-64 Windows and x86-64 glibc Linux.
+resvg-py==0.6.0 \
+    --hash=sha256:d0cffa1bc81438aeff8eaf78292440bbbe73636eac70f66e789757134ddd21fe \
+    --hash=sha256:771d5721da2a21c21198226a11254dc4511ce37f085124bef668b07e20a2260d \
+    --hash=sha256:5bc14e53f235850893796c1c25d1c0077168f067c53ff2a2349393a98ccf2a47
