@@ -6,20 +6,36 @@ as the native clients. It needs no desktop, display, account or listening port.
 
 ## Connect a client
 
-Build from the repository root with stable Rust and Cargo. The checks below
-used 1.100.0. Use `rattle-mcp.exe` on Windows.
+Open a terminal in the [extracted build](build.md). Start with the bundled
+`examples` folder, or replace it with an existing directory containing only
+files the agent may read and write. Quote paths with spaces, like `"My Studies"`.
+
+| Terminal | Command |
+| --- | --- |
+| macOS or Linux | `./rattle-mcp --print-config --root examples` |
+| Windows PowerShell | `.\rattle-mcp.exe --print-config --root examples` |
+
+`--print-config` checks the directories, prints one [JSON configuration](../examples/mcp/client.json)
+with absolute paths and exits. It creates no folders and changes no settings.
+Review the output and add the `rattle-fea` entry under `mcpServers` in your
+client's stdio settings. If the client has separate fields, use `command`
+and enter each item in `args` as its own argument. The client launches the
+server without `--print-config` to handle newline-delimited requests.
+
+Repeat `--root` for more directories, for example
+`--root "My Studies" --root "Shared CAD"`. The server resolves relative
+study paths against the first root. Without `--root`, the current working
+directory is the only root. The printed configuration records its absolute
+path so the client can launch the server from another folder.
+
+From a source checkout, build with stable Rust and Cargo (tested with 1.100.0).
+Run these commands from the repository root. In PowerShell, use
+`.\target\release\rattle-mcp.exe` for the executable.
 
 ```sh
 cargo build --release --locked -p rattle-mcp
-./target/release/rattle-mcp --root /absolute/path/to/studies
+./target/release/rattle-mcp --print-config --root examples
 ```
-
-The second command waits for newline-delimited requests. Normally the MCP
-client launches this executable. Copy the [client configuration](../examples/mcp/client.json)
-into the client's stdio server settings and replace both paths. Give the
-server a dedicated directory containing only files the client may access.
-Repeat `--root` for additional existing directories. Without it, the working
-directory is the only root.
 
 Blocks work with the executable alone. For STEP and STL, follow the
 [Gmsh installation guide](install-gmsh.md). The core finds that installation

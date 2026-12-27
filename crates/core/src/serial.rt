@@ -1,4 +1,4 @@
-//! Dependency-free reference solver for a single conforming Tet4 solid.
+//! Dependency-free solver for a single conforming Tet4 solid.
 //! The caller supplies distributed nodal loads, including loads at supports.
 use crate::kernel;
 use crate::pcg;
@@ -13,7 +13,7 @@ pub struct Problem<'a> {
     pub poisson: f64,
 }
 
-fn gather(field: &[[f64; 3]], tet: [u32; 4]) -> [[f64; 3]; 4] {
+pub(crate) fn gather(field: &[[f64; 3]], tet: [u32; 4]) -> [[f64; 3]; 4] {
     [
         field[tet[0] as usize],
         field[tet[1] as usize],
@@ -22,8 +22,8 @@ fn gather(field: &[[f64; 3]], tet: [u32; 4]) -> [[f64; 3]; 4] {
     ]
 }
 
-// Recompute shape gradients from coordinates. No global matrix, element
-// stiffness matrices or per-element gradient cache are needed.
+// The element operator handles recovery, checks the final residual and
+// solves directly when assembling the sparse operator is not worthwhile.
 #[derive(Clone, Copy)]
 struct Matrix<'a> {
     problem: Problem<'a>,
@@ -346,7 +346,12 @@ impl Problem<'_> {
                 };
             }
         }
-        let result = pcg::pcg(&matrix, reactions, x, rtol, max_iter);
+        // Check the candidate against the original element forces, regardless
+        // of roundoff in the assembled blocks. PCG starts from x, returns
+        // immediately on convergence and can use only the remaining budget.
+        let used = crate::serial_edges::iterate(self, lambda, mu, reactions, x, rtol, max_iter);
+        let (more, relative, status) = pcg::pcg(&matrix, reactions, x, rtol, max_iter - used);
+        let result = (used + more, relative, status);
         if has_prescribed {
             for i in 0..n {
                 for k in 0..3 {

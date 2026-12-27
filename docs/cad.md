@@ -69,6 +69,7 @@ below assume the study or first root is at the repository root.
 | `face_sizes` | Optional [local spacing and recovery distance](local-sizing.md) on up to 32 distinct CAD faces. |
 | `curvature_samples` | Target elements per full turn, 20 by default. Zero disables curvature sizing. |
 | `feature_angle_deg` | STL crease threshold in (0, 180], default 40°. Reduce it to separate more patches. |
+| `split_stl_planes` | Preserve [flat STL patch boundaries](#separate-flat-stl-patches) before meshing. Defaults to false and is omitted when false. STEP and blocks reject true. |
 | `optimize` | Request tetrahedral quality optimization, enabled by default. |
 | `max_nodes` | Accepted mesh limit from 4 to 1,000,000 nodes, default 1,000,000. Must accommodate `curvature_samples`. |
 
@@ -78,6 +79,38 @@ volume, checks the surface and volume node counts, and checks the binary node
 count before allocating the final node array. The node limit does not bound
 Gmsh's temporary memory. If the limit is exceeded, check the units first, then
 increase the target or minimum spacing.
+
+### Separate flat STL patches
+
+A flat pressure pad can meet a rounded wall so smoothly that both get one
+face ID. To separate them without lowering the crease angle across the whole
+part, try this `mesh` object in a study with STL geometry.
+
+```json
+{"size_mm":2.5,"min_size_mm":1.25,"curvature_samples":30,"split_stl_planes":true}
+```
+
+The importer joins source triangles only across shared edges and only when
+they lie exactly in the same plane. It marks the outer rim and every hole
+as edges for Gmsh. Disconnected regions on the same plane stay separate.
+Marking edges adds no surface triangles and moves no vertices. Gmsh still
+remeshes the shell, so curved outlines and areas can change with spacing.
+
+The test is conservative. A region must have a loop of adjacent triangles
+around an interior vertex or hole. This leaves isolated triangles and open
+strips on cylinders to the usual `feature_angle_deg` classifier. It can miss
+a simple two-triangle pad. Rounding can fragment an inclined plane, so the
+importer also skips a region if any boundary bend is so shallow that its
+cosine rounds to 1 in single precision (about 0.014° or less). It never
+extends a flat patch onto nearly coplanar neighbours. Use STEP if the
+intended boundary is missing from the STL.
+
+**Reinspect after toggling this option.** It can renumber any STL face.
+First clear supports, surface loads and `face_sizes`, then inspect the new
+IDs, bounds, normals and areas. Split faces use ordinary `stl:<tag>` IDs
+for [local sizing](local-sizing.md) and [saved checks](#saved-face-checks).
+Check the load resultant after refining. A fixed pressure scales with the
+remeshed area, while a total force is distributed over the selected face.
 
 ## Check mesh resolution
 
@@ -182,7 +215,18 @@ cargo test --locked -p rattle-core --test cad -- --include-ignored
 
 The first command generates a STEP cylinder with a 2 mm radius and a 20 mm
 height, a 150 × 5 × 2.5 mm beam, a thin sheet, a pressure pad and a plate
-with 12 bores in temporary directories.
+with 12 bores in temporary directories. The second includes a binary STL
+washer with two coplanar rings, a shallow groove and a rounded edge. It
+checks the open bore, support and pressure locations, and local refinement.
+
+For a larger example, export [the bracket](../examples/bracket/bracket.step)
+to binary STL with Gmsh 5.0.0, using 1.8 mm maximum spacing, 0.45 mm minimum
+and 56 curvature samples. On that export, the default 40° classifier put
+the point `[-17, -15, 74]` on a 17,277 mm² patch. The [STL settings above](#separate-flat-stl-patches)
+separated an 855.51 mm² ring facing −Y. The source STL ring measured
+855.52 mm². The point `[0, -15, 74]` is in the open bore and must match
+no surface. At 1.5 mm spacing, 0.75 mm minimum and 40 curvature samples
+the remeshed ring measured 855.52 mm².
 
 With Gmsh 5.0.0, setting both the target and minimum to 4 mm gives about
 169 mm³ of mesh volume for the 251 mm³ cylinder. The beam retains its

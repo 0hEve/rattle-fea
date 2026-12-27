@@ -1,0 +1,605 @@
+//! Single-threaded Tet4 operator for the standalone solver. The stiffness
+//! and its zero-fill incomplete Cholesky factor share one lower triangle.
+use crate::kernel::{self, V3};
+use crate::serial_blocks::{dot, inverse_cholesky, subtract_product, transposed_product};
+use crate::{pcg, serial, serial_transfer as transfer};
+
+type Dense = [V3; 3];
+const ZERO: Dense = [[0.0; 3]; 3];
+
+// The native baseline compiler makes repeated nested array indexing costly.
+// Keep the nine components together and load each edge only once per sweep.
+// Each off-diagonal block can be nonsymmetric.
+#[derive(Clone, Copy)]
+struct Block {
+    xx: f64,
+    xy: f64,
+    xz: f64,
+    yx: f64,
+    yy: f64,
+    yz: f64,
+    zx: f64,
+    zy: f64,
+    zz: f64,
+}
+
+impl Block {
+    fn new([[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]]: Dense) -> Self {
+        Self {
+            xx,
+            xy,
+            xz,
+            yx,
+            yy,
+            yz,
+            zx,
+            zy,
+            zz,
+        }
+    }
+
+    fn dense(&self) -> Dense {
+        [
+            [self.xx, self.xy, self.xz],
+            [self.yx, self.yy, self.yz],
+            [self.zx, self.zy, self.zz],
+        ]
+    }
+
+    fn subtract(&self, out: &mut V3, x: f64, y: f64, z: f64) {
+        out[0] -= self.xx * x + self.xy * y + self.xz * z;
+        out[1] -= self.yx * x + self.yy * y + self.yz * z;
+        out[2] -= self.zx * x + self.zy * y + self.zz * z;
+    }
+
+    fn subtract_transpose(&self, out: &mut V3, x: f64, y: f64, z: f64) {
+        out[0] -= self.xx * x + self.yx * y + self.zx * z;
+        out[1] -= self.xy * x + self.yy * y + self.zy * z;
+        out[2] -= self.xz * x + self.yz * y + self.zz * z;
+    }
+}
+
+fn renumber([a, b, c, d]: [u32; 4], rank: &[u32]) -> [u32; 4] {
+    [
+        rank[a as usize],
+        rank[b as usize],
+        rank[c as usize],
+        rank[d as usize],
+    ]
+}
+
+// Bucket the six undirected edges of each tet by their higher endpoint.
+// Count, fill backwards from the row ends, then sort and compact in place.
+fn pattern(tets: &[[u32; 4]], rank: &[u32]) -> (Vec<usize>, Vec<u32>) {
+    let n = rank.len();
+    let mut start = vec![0; n + 1];
+    for &ids in tets {
+        let tet = renumber(ids, rank);
+        for a in 1..4 {
+            for b in 0..a {
+                start[tet[a].max(tet[b]) as usize] += 1;
+            }
+        }
+    }
+    for i in 1..=n {
+        start[i] += start[i - 1];
+    }
+    let mut columns = vec![0; start[n]];
+    for &ids in tets {
+        let tet = renumber(ids, rank);
+        for a in 1..4 {
+            for b in 0..a {
+                let i = tet[a].max(tet[b]) as usize;
+                start[i] -= 1;
+                columns[start[i]] = tet[a].min(tet[b]);
+            }
+        }
+    }
+    let mut count = 0;
+    for i in 0..n {
+        let first = start[i];
+        let last = start[i + 1];
+        start[i] = count;
+        columns[first..last].sort_unstable();
+        for p in first..last {
+            if p == first || columns[p] != columns[p - 1] {
+                columns[count] = columns[p];
+                count += 1;
+            }
+        }
+    }
+    columns.truncate(count);
+    start[n] = count;
+    (start, columns)
+}
+
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    start: &'a [usize],
+    columns: &'a [u32],
+    blocks: &'a [Block],
+    fixed: &'a [[bool; 3]],
+}
+
+impl Rows<'_> {
+    // L_ij = (K_ij - sum_s L_is L_js^T) L_jj^-T, keeping only mesh edges.
+    // Intersect two sorted rows to find the shared predecessors s < j.
+    fn factor(
+        &self,
+        diag: &[Dense],
+        lower: &mut [Block],
+        inverse: &mut [Dense],
+        shift: f64,
+    ) -> bool {
+        for i in 0..diag.len() {
+            // Decouple prescribed components on both sides of each block.
+            let mut d = transfer::project(diag[i], self.fixed[i], self.fixed[i]);
+            for a in 0..3 {
+                if self.fixed[i][a] {
+                    d[a][a] = 1.0;
+                }
+            }
+            let mut pivot = d;
+            for a in 0..3 {
+                pivot[a][a] *= 1.0 + shift;
+            }
+            for p in self.start[i]..self.start[i + 1] {
+                let j = self.columns[p] as usize;
+                let mut k = transfer::project(self.blocks[p].dense(), self.fixed[i], self.fixed[j]);
+                let mut q = self.start[i];
+                for s in self.start[j]..self.start[j + 1] {
+                    while q < p && self.columns[q] < self.columns[s] {
+                        q += 1;
+                    }
+                    if q == p {
+                        break;
+                    }
+                    if self.columns[q] == self.columns[s] {
+                        subtract_product(&mut k, lower[q].dense(), lower[s].dense());
+                        q += 1;
+                    }
+                }
+                let mut l = ZERO;
+                for a in 0..3 {
+                    for b in 0..3 {
+                        l[a][b] = dot(k[a], inverse[j][b]);
+                    }
+                }
+                lower[p] = Block::new(l);
+                subtract_product(&mut pivot, l, l);
+            }
+            if let Some(mut inv) = inverse_cholesky(pivot, d) {
+                for a in 0..3 {
+                    if self.fixed[i][a] {
+                        inv[a][a] = 0.0;
+                    }
+                }
+                inverse[i] = inv;
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct System<'a> {
+    rows: Rows<'a>,
+    lower: &'a [Block],
+    inverse: &'a [Dense],
+    points: &'a [Point],
+    coarse: &'a [f64],
+    width: usize,
+}
+
+impl pcg::Operator for System<'_> {
+    fn apply(&self, x: &[V3], y: &mut [V3]) {
+        let rows = &self.rows;
+        // The gradients sum to zero, so K_ii = -sum_{j != i} K_ij.
+        // Each edge acts on a displacement difference. The transpose
+        // scatters into an earlier row that has already been initialized.
+        for i in 0..x.len() {
+            let xi = x[i];
+            let mut f = [0.0; 3];
+            for p in rows.start[i]..rows.start[i + 1] {
+                let j = rows.columns[p] as usize;
+                let xj = x[j];
+                let dx = xj[0] - xi[0];
+                let dy = xj[1] - xi[1];
+                let dz = xj[2] - xi[2];
+                let k = &rows.blocks[p];
+                k.subtract(&mut f, -dx, -dy, -dz);
+                k.subtract_transpose(&mut y[j], dx, dy, dz);
+            }
+            y[i] = f;
+        }
+        for i in 0..y.len() {
+            for a in 0..3 {
+                if rows.fixed[i][a] {
+                    y[i][a] = 0.0;
+                }
+            }
+        }
+    }
+
+    fn precondition(&self, r: &[V3], z: &mut [V3]) {
+        let rows = &self.rows;
+        // Forward solve with L, then scatter L^T in reverse order in place.
+        for i in 0..r.len() {
+            let mut f = r[i];
+            for p in rows.start[i]..rows.start[i + 1] {
+                let x = z[rows.columns[p] as usize];
+                self.lower[p].subtract(&mut f, x[0], x[1], x[2]);
+            }
+            let d = &self.inverse[i];
+            z[i] = [dot(d[0], f), dot(d[1], f), dot(d[2], f)];
+        }
+        for i in (0..r.len()).rev() {
+            let x = transposed_product(self.inverse[i], z[i]);
+            z[i] = x;
+            for p in rows.start[i]..rows.start[i + 1] {
+                let f = &mut z[rows.columns[p] as usize];
+                self.lower[p].subtract_transpose(f, x[0], x[1], x[2]);
+            }
+        }
+        if self.width != 0 {
+            self.correct(r, z);
+        }
+    }
+
+    fn progress(&self, _iteration: usize, _relative: f64) -> bool {
+        true
+    }
+
+    fn refine(&self, x: &mut [V3], r: &mut [V3]) -> pcg::Refinement {
+        // PCG requests at most one trial when rounded displacements stall.
+        // Link the transposed edges by column only then. The local kernel
+        // needs a full row, so reserve scratch for the largest neighborhood.
+        let rows = &self.rows;
+        let mut head = vec![0u32; x.len()];
+        for &j in rows.columns {
+            head[j as usize] += 1;
+        }
+        let mut degree = 0;
+        for i in 0..x.len() {
+            degree = degree.max(head[i] as usize + rows.start[i + 1] - rows.start[i]);
+        }
+        let end = rows.columns.len() as u32;
+        head.fill(end);
+        let mut links = Vec::with_capacity(rows.columns.len());
+        for i in 0..x.len() {
+            for p in rows.start[i]..rows.start[i + 1] {
+                let j = rows.columns[p] as usize;
+                links.push((i as u32, head[j]));
+                head[j] = p as u32;
+            }
+        }
+        let mut cols = Vec::with_capacity(degree);
+        let mut blocks = Vec::with_capacity(degree);
+        // A few coordinate sweeps form one candidate. PCG verifies the
+        // resulting residual independently before accepting the change.
+        for _ in 0..4 {
+            for i in 0..x.len() {
+                cols.clear();
+                blocks.clear();
+                for p in rows.start[i]..rows.start[i + 1] {
+                    cols.push(rows.columns[p]);
+                    blocks.push(rows.blocks[p].dense());
+                }
+                let mut p = head[i];
+                while p != end {
+                    let (j, after) = links[p as usize];
+                    let k = &rows.blocks[p as usize];
+                    cols.push(j);
+                    blocks.push([[k.xx, k.yx, k.zx], [k.xy, k.yy, k.zy], [k.xz, k.yz, k.zz]]);
+                    p = after;
+                }
+                crate::serial_blocks::refine_row(i, &cols, &blocks, rows.fixed, x, r);
+            }
+        }
+        pcg::Refinement::Candidate
+    }
+}
+
+// A small Galerkin correction handles smooth displacement modes that local
+// triangular sweeps remove slowly. This grid supplies basis functions only.
+// All stiffness, including the contribution around holes, comes from K.
+const MAX_COARSE: usize = 144;
+
+#[derive(Clone, Copy)]
+struct Point {
+    id: [usize; 4],
+    w: [f64; 4],
+}
+
+// Split each Cartesian cell along its body diagonal. Sorting the fractional
+// coordinates identifies a tetrahedron and its four barycentric weights.
+fn interpolate(p: V3, min: V3, span: V3, cells: [usize; 3], stride: [usize; 3]) -> Point {
+    let mut t = [0.0; 3];
+    let mut base = 0;
+    for a in 0..3 {
+        let u = (p[a] - min[a]) / span[a] * cells[a] as f64;
+        let cell = (u as usize).min(cells[a] - 1);
+        t[a] = u - cell as f64;
+        base += cell * stride[a];
+    }
+    let mut axes = [0, 1, 2];
+    for a in [0, 1, 0] {
+        if t[axes[a]] < t[axes[a + 1]] {
+            axes.swap(a, a + 1);
+        }
+    }
+    let [a, b, c] = axes;
+    let j = base + stride[a];
+    let k = j + stride[b];
+    Point {
+        id: [base, j, k, k + stride[c]],
+        w: [1.0 - t[a], t[a] - t[b], t[b] - t[c], t[c]],
+    }
+}
+
+fn distribute(matrix: &mut [Dense], n: usize, p: Point, q: Point, block: Dense) {
+    for a in 0..4 {
+        for b in 0..4 {
+            let weight = p.w[a] * q.w[b];
+            if weight != 0.0 {
+                transfer::add_block(&mut matrix[p.id[a] * n + q.id[b]], weight, block);
+            }
+        }
+    }
+}
+
+impl Rows<'_> {
+    fn coarse(
+        &self,
+        nodes: &[V3],
+        order: &[(f64, usize)],
+        diag: &[Dense],
+    ) -> (Vec<Point>, Vec<f64>, usize) {
+        if nodes.len() < 512 {
+            return (Vec::new(), Vec::new(), 0);
+        }
+        let mut min = nodes[0];
+        let mut span = nodes[0];
+        for p in nodes {
+            for a in 0..3 {
+                min[a] = min[a].min(p[a]);
+                span[a] = span[a].max(p[a]);
+            }
+        }
+        for a in 0..3 {
+            span[a] -= min[a];
+            if !span[a].is_finite() || span[a] <= 0.0 {
+                return (Vec::new(), Vec::new(), 0);
+            }
+        }
+
+        // Refine the widest spacing and number the longest axis last.
+        let limit = (nodes.len() / 32).min(MAX_COARSE);
+        let mut cells = [1; 3];
+        let mut n = 8;
+        loop {
+            let mut a = 0;
+            for b in 1..3 {
+                if span[b] / cells[b] as f64 > span[a] / cells[a] as f64 {
+                    a = b;
+                }
+            }
+            let next = n / (cells[a] + 1) * (cells[a] + 2);
+            if next > limit {
+                break;
+            }
+            cells[a] += 1;
+            n = next;
+        }
+        let mut axes = [0, 1, 2];
+        axes.sort_unstable_by_key(|&a| cells[a]);
+        let mut stride = [0; 3];
+        let mut step = 1;
+        for a in axes {
+            stride[a] = step;
+            step *= cells[a] + 1;
+        }
+
+        // Assemble P^T (lower(K) + diag(K)/2) P. Add the transpose below.
+        // Derive the band from actual edges, including any long ones.
+        let mut points = Vec::with_capacity(nodes.len());
+        let mut matrix = vec![ZERO; n * n];
+        let mut width = 0;
+        for i in 0..nodes.len() {
+            let p = interpolate(nodes[order[i].1], min, span, cells, stride);
+            points.push(p);
+            let mut d = transfer::project(diag[i], self.fixed[i], self.fixed[i]);
+            for row in &mut d {
+                for v in row {
+                    *v *= 0.5;
+                }
+            }
+            distribute(&mut matrix, n, p, p, d);
+            for edge in self.start[i]..self.start[i + 1] {
+                let j = self.columns[edge] as usize;
+                let q = points[j];
+                width = width.max(3 * (1 + p.id[3].max(q.id[3]) - p.id[0].min(q.id[0])));
+                let k = transfer::project(self.blocks[edge].dense(), self.fixed[i], self.fixed[j]);
+                distribute(&mut matrix, n, p, q, k);
+            }
+        }
+
+        let size = n * 3;
+        let mut g = vec![0.0; size * width];
+        let mut peak: f64 = 0.0;
+        for i in 0..size {
+            for j in i..size.min(i + width) {
+                g[i * width + j - i] = matrix[(i / 3) * n + j / 3][i % 3][j % 3]
+                    + matrix[(j / 3) * n + i / 3][j % 3][i % 3];
+            }
+            peak = peak.max(g[i * width]);
+        }
+        // A basis function can lie entirely outside the part. Regularize
+        // only this coarse inverse and drop the correction on a bad pivot.
+        let shift = 1e-10 * peak;
+        for i in 0..size {
+            let (row, rest) = g[i * width..].split_at_mut(width);
+            if !transfer::eliminate(row, rest, shift) {
+                return (Vec::new(), Vec::new(), 0);
+            }
+        }
+        (points, g, width)
+    }
+}
+
+impl System<'_> {
+    // Add 0.5 P G^-1 P^T r on the free components. The same weights and
+    // masks on both sides keep the preconditioner symmetric.
+    fn correct(&self, r: &[V3], z: &mut [V3]) {
+        let mut scratch = [0.0; 3 * MAX_COARSE];
+        let b = &mut scratch[..self.coarse.len() / self.width];
+        for i in 0..r.len() {
+            let p = &self.points[i];
+            let mut x = r[i];
+            for a in 0..3 {
+                if self.rows.fixed[i][a] {
+                    x[a] = 0.0;
+                }
+            }
+            for a in 0..4 {
+                let j = p.id[a] * 3;
+                let w = p.w[a];
+                b[j] += w * x[0];
+                b[j + 1] += w * x[1];
+                b[j + 2] += w * x[2];
+            }
+        }
+        transfer::solve(self.coarse, self.width, b);
+        for i in 0..z.len() {
+            let p = &self.points[i];
+            let mut x = [0.0; 3];
+            for a in 0..4 {
+                let j = p.id[a] * 3;
+                let w = p.w[a];
+                x[0] += w * b[j];
+                x[1] += w * b[j + 1];
+                x[2] += w * b[j + 2];
+            }
+            for a in 0..3 {
+                if !self.rows.fixed[i][a] {
+                    z[i][a] += 0.5 * x[a];
+                }
+            }
+        }
+    }
+}
+
+// Start at zero and return the iterations charged to this candidate. The
+// caller always checks it with the original element operator in input order.
+pub(crate) fn iterate(
+    problem: &serial::Problem<'_>,
+    lambda: f64,
+    mu: f64,
+    rhs: &[V3],
+    x: &mut [V3],
+    rtol: f64,
+    max_iter: usize,
+) -> usize {
+    let n = x.len();
+    let m = problem.tets.len();
+    // Bound extra array storage. Each node needs ordering, rank, offsets,
+    // locks, a permuted rhs, two diagonals and four interpolation entries.
+    // The column buffer retains six u32s per tet. Each unique edge adds
+    // two 3x3 blocks. Reserve two dense coarse matrices and one vector.
+    // Allow refinement a u32 head and at most one full row (76 bytes per
+    // neighbor), plus a pair of u32s for every transposed edge.
+    const BUDGET: usize = 128 * 1024 * 1024;
+    const NODE: usize = 264 + 4 + 76;
+    const PAIR: usize = 2 * 9 * 8;
+    if n < 32 || max_iter < 16 || n > BUDGET / NODE || m > BUDGET / 24 {
+        return 0;
+    }
+    let workspace = NODE * n + 8 + 24 * m + (PAIR * MAX_COARSE + 24) * MAX_COARSE;
+    if workspace > BUDGET {
+        return 0;
+    }
+
+    // A volume mesh typically has more edges than tetrahedra. Skip the
+    // sort and graph allocation if even one edge per tet would be too much.
+    // Check the actual edge count again before allocating any blocks.
+    let max_edges = (BUDGET - workspace) / (PAIR + 8);
+    if m > max_edges || rhs.iter().all(|v| *v == [0.0; 3]) {
+        return 0;
+    }
+
+    // A geometric sweep gives nearby nodes similar elimination ranks even
+    // when the input numbers all surface nodes before the interior.
+    let mut order = Vec::with_capacity(n);
+    for i in 0..n {
+        let [a, b, c] = problem.nodes[i];
+        order.push((a + b + c, i));
+    }
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut rank = vec![0; n];
+    for i in 0..n {
+        rank[order[i].1] = i as u32;
+    }
+    let (start, columns) = pattern(problem.tets, &rank);
+    if columns.len() > max_edges {
+        return 0;
+    }
+
+    let mut blocks = vec![Block::new(ZERO); columns.len()];
+    let mut diag = vec![ZERO; n];
+    for &tet in problem.tets {
+        let (v, g) = kernel::gradients(serial::gather(problem.nodes, tet));
+        let ids = renumber(tet, &rank);
+        for a in 0..4 {
+            let i = ids[a] as usize;
+            transfer::add_block(&mut diag[i], 1.0, kernel::block(g[a], g[a], v, lambda, mu));
+            for b in 0..4 {
+                if ids[b] < ids[a] {
+                    let row = &columns[start[i]..start[i + 1]];
+                    let p = start[i] + row.binary_search(&ids[b]).unwrap();
+                    let mut k = blocks[p].dense();
+                    transfer::add_block(&mut k, 1.0, kernel::block(g[a], g[b], v, lambda, mu));
+                    blocks[p] = Block::new(k);
+                }
+            }
+        }
+    }
+
+    let mut fixed = Vec::with_capacity(n);
+    let mut load = Vec::with_capacity(n);
+    for &(_, node) in &order {
+        fixed.push(problem.fixed[node]);
+        load.push(rhs[node]);
+    }
+    let rows = Rows {
+        start: &start,
+        columns: &columns,
+        blocks: &blocks,
+        fixed: &fixed,
+    };
+    let mut lower = vec![Block::new(ZERO); columns.len()];
+    let mut inverse = vec![ZERO; n];
+    // Retry weak pivots from the first row. Shifts affect only L. If no
+    // factor is usable, leave the original Jacobi solve its entire budget.
+    for shift in [0.0, 0.02, 0.08, 0.5] {
+        if rows.factor(&diag, &mut lower, &mut inverse, shift) {
+            let (points, coarse, width) = rows.coarse(problem.nodes, &order, &diag);
+            let system = System {
+                rows,
+                lower: &lower,
+                inverse: &inverse,
+                points: &points,
+                coarse: &coarse,
+                width,
+            };
+            let (used, _, _) = pcg::pcg(&system, &load, x, rtol, max_iter);
+            for i in 0..n {
+                load[order[i].1] = x[i];
+            }
+            x.copy_from_slice(&load);
+            return used;
+        }
+    }
+    0
+}

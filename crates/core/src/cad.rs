@@ -99,7 +99,12 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
     }
     mesh.warnings.extend(warnings);
     if kind == "stl" {
-        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
+        let warning = if settings.split_stl_planes {
+            "STL is faceted. Sparse or noisy flat regions may remain joined. Verify the unit scale, patch areas and normals before applying loads."
+        } else {
+            "STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads."
+        };
+        mesh.warnings.push(warning.into());
     }
     Ok(mesh)
 }

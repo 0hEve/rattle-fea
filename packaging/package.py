@@ -19,6 +19,8 @@ import zipfile
 
 import resvg_py
 
+import dependency_notices
+
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -87,15 +89,28 @@ def windows_resource(work):
 
 
 def build(host, work):
-    flags = ["--locked", "--release", "--target", host]
+    # Metadata also lists optional crates that Cargo never builds. Collect the
+    # actual package IDs, including cached artifacts, across both Windows builds.
+    built = set()
+
+    def compile_packages(command, *args):
+        output = subprocess.check_output([
+            "cargo", command, "--locked", "--offline", "--release", "--target", host,
+            "--message-format=json-render-diagnostics", *args,
+        ], cwd=ROOT)
+        for message in map(json.loads, output.splitlines()):
+            if message["reason"] == "compiler-artifact":
+                built.add(message["package_id"])
+
     if PLATFORMS[host] == "windows-x64":
         resource = windows_resource(work)
-        run("cargo", "build", *flags, "-p", "rattle-cli", "-p", "rattle-mcp")
+        compile_packages("build", "-p", "rattle-cli", "-p", "rattle-mcp")
         # Link the icon only into the desktop executable, leaving both CLIs alone.
         desktop = ["-p", "rattle-desktop", "--bin", "rattle-desktop"]
-        run("cargo", "rustc", *flags, *desktop, "--", "-C", f"link-arg={resource}")
+        compile_packages("rustc", *desktop, "--", "-C", f"link-arg={resource}")
     else:
-        run("cargo", "build", *flags, "--workspace")
+        compile_packages("build", "--workspace")
+    return built
 
 
 def mac_app(desktop, folder, version):
@@ -300,16 +315,18 @@ def main():
     if host not in PLATFORMS:
         raise SystemExit(f"Unsupported Rust host {host}. Choose one of {', '.join(PLATFORMS)}.")
     platform = PLATFORMS[host]
-    command = ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"]
+    command = ["cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", host]
     metadata = json.loads(subprocess.check_output(command, cwd=ROOT))
     version = next(p["version"] for p in metadata["packages"] if p["name"] == "rattle-desktop")
     release = Path(metadata["target_directory"]) / host / "release"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
-        build(host, work)
+        built = build(host, work)
         folder = work / f"rattle-fea-{version}-{platform}"
         stage(release, folder, platform, version)
+        notices = dependency_notices.render(metadata, built)
+        (folder / "THIRD-PARTY-NOTICES.txt").write_bytes(notices.encode("utf-8"))
         solver = stage_rattle(folder, platform) if args.with_rattle else None
         package = archive(folder, platform)
         extracted = verify(package, folder, platform)

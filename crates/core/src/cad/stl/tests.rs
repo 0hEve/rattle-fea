@@ -160,6 +160,26 @@ fn closed_example_skins_pass_without_gmsh() {
     }
 }
 
+#[test]
+fn curved_sphere_gets_no_extra_edges() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad/sphere.stl");
+    let skin = |split| {
+        let mut file = tempfile::tempfile().unwrap();
+        super::convert(
+            File::open(&path).unwrap(),
+            25.4,
+            file.try_clone().unwrap(),
+            split,
+        )
+        .unwrap();
+        file.rewind().unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(skin(true), skin(false));
+}
+
 // Exercise the pair predicate independently of edge incidence. Changing
 // vertex order must not turn a crossing into a permitted shared feature.
 fn pair(a: [V3; 3], b: [V3; 3], illegal: bool) {
