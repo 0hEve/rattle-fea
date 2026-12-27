@@ -21,6 +21,31 @@ fn dented_box([w, h]: [f64; 2], apex: V3) -> Vec<[V3; 3]> {
     triangles
 }
 
+#[test]
+fn planar_cycles_require_exact_coplanarity_and_a_distinct_perimeter() {
+    let cuts = |height, drop: f64| {
+        let mut skin = Skin::default();
+        for mut tri in dented_box([4., 4.], [2., 2., height]) {
+            for [x, y, z] in &mut tri {
+                // Tilt one side towards the roof, then incline the whole part.
+                if *y == 0. && *z == 0. {
+                    *y = -1.;
+                    *z = 1. - drop;
+                }
+                *z += *x + *y;
+            }
+            skin.push(tri, 1.).unwrap();
+        }
+        check_shell(&skin.triangles, Some(&skin.nodes)).unwrap()
+    };
+    // Only the four-triangle roof has an interior vertex. The open quad
+    // strips on the other faces are left to ordinary crease detection.
+    assert_eq!(cuts(1., 0.125).len(), 4);
+    assert!(cuts(1.00001, 0.125).is_empty());
+    // An exact island on a rounded-off plane must not become a load target.
+    assert!(cuts(1., 0.000001).is_empty());
+}
+
 fn encode(triangles: &[[V3; 3]], binary: bool) -> File {
     let mut file = tempfile::tempfile().unwrap();
     if binary {
