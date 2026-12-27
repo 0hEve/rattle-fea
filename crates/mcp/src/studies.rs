@@ -272,6 +272,23 @@ impl Server {
     }
 
     fn view(&self, args: &Value, call: &Call) -> Result<Output> {
+        if let Some(plane) = args.get("section") {
+            let supported =
+                args.as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(key, value)| match key.as_str() {
+                        "job_id" | "section" => true,
+                        "field" => value == "von_mises_mpa",
+                        _ => false,
+                    });
+            if !supported || args.get("job_id").is_none() {
+                return Err(Failure::invalid(
+                    r#"Use job_id and section for an undeformed cut. Omit field or set it to "von_mises_mpa"."#,
+                ));
+            }
+            return view::render_section(self.jobs.get(args)?, plane, call);
+        }
         let source = match (args.get("study_id"), args.get("expected_revision"), args.get("job_id"), args.get("field")) {
             (Some(_), Some(_), None, None) if args.get("deformation_scale").is_none() =>
                 view::Source::Study(&self.project(args)?.current),

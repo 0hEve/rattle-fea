@@ -139,10 +139,10 @@ fn number(value: f64) -> String {
     if value == 0. {
         return "0".into();
     }
-    if !(0.0001..1e7).contains(&value) {
+    if !(0.0001..1e7).contains(&value.abs()) {
         return format!("{value:.3e}");
     }
-    let places = (3. - value.log10().floor()) as usize;
+    let places = (3. - value.abs().log10().floor()) as usize;
     let text = format!("{value:.places$}");
     if places == 0 {
         text
@@ -158,15 +158,17 @@ pub(super) fn annotate(
     selected: Option<(&str, bool)>,
     contour: Option<&Contour>,
     scale: f64,
+    at_mm: Option<f64>,
 ) {
     let height = pixels.len() / WIDTH;
     let mut canvas = Canvas {
         pixels,
         font: FontRef::try_from_slice(epaint_default_fonts::HACK_REGULAR).unwrap(),
     };
-    let mut view = match direction {
-        "iso" => "Isometric".into(),
-        d => d.chars().rev().collect::<String>().to_uppercase(),
+    let mut view = match (direction, at_mm) {
+        (d, Some(at)) => format!("Section {} = {} mm", d[..1].to_uppercase(), number(at)),
+        ("iso", None) => "Isometric".into(),
+        (d, None) => d.chars().rev().collect::<String>().to_uppercase(),
     };
     if let Some(c) = contour {
         let title = if c.displacement {

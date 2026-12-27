@@ -1,7 +1,10 @@
-//! Read-only, orthographic surface views. The job owns both the coordinates
+//! Read-only, orthographic surfaces and plane cuts. The job owns both the coordinates
 //! and the field. A later edit to the study cannot change either one.
 mod legend;
 mod raster;
+mod section;
+
+pub use section::render_section;
 
 use glam::{DMat3, DVec3};
 use rattle_core::{von_mises, Facet, Solution};
@@ -98,15 +101,15 @@ fn invalid_view() -> Failure {
     Failure::new(
         "invalid_view",
         "The projection is too thin, degenerate or outside the numeric range",
-        "Try a different direction, reduce deformation_scale or check the geometry and units.",
+        "Check the geometry and units. Try another plane for a cut or a different direction or deformation_scale for a surface.",
     )
 }
 
 fn view_limit() -> Failure {
     Failure::new(
         "view_limit",
-        "Surface exceeds the rendering work limit",
-        "Try a principal direction, less deformation or a coarser mesh.",
+        "View exceeds the rendering work limit",
+        "Try another plane or a coarser mesh. For a surface, try a principal direction or less deformation.",
     )
 }
 
@@ -134,7 +137,7 @@ pub fn render(source: Source, args: &Value, call: &Call) -> Result<Output> {
     let direction = args["direction"].as_str().unwrap_or("iso");
     let scale = args["deformation_scale"].as_f64().unwrap_or(0.);
     let field = args["field"].as_str().unwrap_or("geometry");
-    let mut data = json!({"field":field, "direction":direction, "deformation_scale":scale});
+    let mut data = json!({"field":field});
     let (snapshot, solution) = match source {
         Source::Study(study) => {
             study.identify(&mut data);
@@ -185,30 +188,53 @@ pub fn render(source: Source, args: &Value, call: &Call) -> Result<Output> {
             values,
         )?;
     }
+    data["facets"] = json!(mesh.facets.len());
+    let selected = face.map(|id| (id, mesh.faces[id as usize].id.as_str()));
+    finish(
+        frame,
+        data,
+        direction,
+        scale,
+        selected,
+        contour.as_ref(),
+        call,
+    )
+}
+
+fn finish(
+    frame: raster::Frame,
+    mut data: Value,
+    direction: &str,
+    scale: f64,
+    selected: Option<(u32, &str)>,
+    contour: Option<&Contour>,
+    call: &Call,
+) -> Result<Output> {
     let mm_per_pixel = frame.mm_per_pixel();
-    let (mut pixels, visible) = frame.resolve(face, call)?;
+    let (mut pixels, visible) = frame.resolve(selected.map(|(id, _)| id), call)?;
     let height = pixels.len() / WIDTH;
-    let selected = face.map(|id| mesh.faces[id as usize].id.as_str());
-    if let Some(name) = selected {
+    if let Some((_, name)) = selected {
         data["face"] = json!(name);
         data["face_visible"] = json!(visible);
     }
-    if let Some(c) = &contour {
+    if let Some(c) = contour {
         data["unit"] = json!(if c.displacement { "mm" } else { "MPa" });
         data["range"] = json!(c.range);
         data["legend_range"] = json!(c.legend);
     }
+    data["direction"] = json!(direction);
+    data["deformation_scale"] = json!(scale);
     data["mm_per_pixel"] = json!(mm_per_pixel);
-    data["facets"] = json!(mesh.facets.len());
     data["width_px"] = json!(WIDTH);
     data["height_px"] = json!(height);
     legend::annotate(
         &mut pixels,
         direction,
         mm_per_pixel,
-        selected.map(|s| (s, visible)),
-        contour.as_ref(),
+        selected.map(|(_, name)| (name, visible)),
+        contour,
         scale,
+        data["section"]["at_mm"].as_f64(),
     );
     call.check()?;
     let mut png = Vec::new();
@@ -222,5 +248,6 @@ pub fn render(source: Source, args: &Value, call: &Call) -> Result<Output> {
             writer.finish()
         })
         .map_err(|e| Failure::new("view_error", e.to_string(), "Could not encode the PNG."))?;
+    call.check()?;
     Ok(Output::Image { data, png })
 }

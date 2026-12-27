@@ -39,7 +39,7 @@ async def check(client: Client, million: bool):
             assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) <= 512 * 1024
             assert struct.unpack_from(">II", png, 16) == (data["width_px"], data["height_px"])
         print(
-            client.protocol_version, data["field"], len(png), "bytes",
+            client.protocol_version, data.get("section", data["field"]), len(png), "bytes",
             times, "ms", "median", statistics.median(times),
         )
         return data
@@ -60,6 +60,11 @@ async def check(client: Client, million: bool):
         data = await view(**args, deformation_scale=scale)
         probe = await call("probe", **args)
         assert data["range"] == [probe["min"]["value"], probe["max"]["value"]]
+    plane = {"axis": "x", "at_mm": 50}
+    data = await view(job_id=job["job_id"], section=plane)
+    section = await call("section", job_id=job["job_id"], **plane)
+    assert data["section"] == plane and data["facets"] == section["triangle_count"]
+    assert data["range"] == [section[key]["von_mises_mpa"] for key in ("min", "max")]
     await call("study_close", **ref)
 
 
