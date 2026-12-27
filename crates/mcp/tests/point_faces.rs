@@ -1,8 +1,61 @@
 mod common;
 use common::Client;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::Path;
 use tempfile::tempdir;
+
+fn check_samples(c: &mut Client, study: &Value, shared_vertex: [i32; 3]) {
+    let id = &study["study_id"];
+    let page = c.ok("faces", json!({"study_id":id,"limit":128}));
+    let rows = page["rows"].as_array().unwrap();
+    assert_eq!(study["face_count"], rows.len());
+    for row in rows {
+        let hit = c.ok(
+            "faces",
+            json!({"study_id":id,"point_mm":row["point_mm"],"expect_count":1}),
+        );
+        assert_eq!(&hit["rows"][0], row);
+    }
+
+    let err = c.error(
+        "faces",
+        json!({"study_id":id,"point_mm":shared_vertex,"expect_count":1}),
+        "face_count",
+    );
+    assert_eq!(err["observed"], 3);
+}
+
+#[test]
+fn block_samples_pick_their_own_faces_even_when_every_vertex_is_shared() {
+    let root = tempdir().unwrap();
+    let mut c = Client::spawn(&[root.path()]);
+    for args in [
+        json!({"geometry":{"kind":"block","size_mm":[100,10,0.001]},"mesh":{"divisions":[1,1,1]}}),
+        json!({"preset":"axial_bar"}),
+    ] {
+        let study = c.ok("study_open", args);
+        assert_eq!(study["face_count"], 6);
+        check_samples(&mut c, &study, [0, 0, 0]);
+    }
+}
+
+#[test]
+fn a_sample_can_still_match_another_face_within_tolerance() {
+    let root = tempdir().unwrap();
+    let mut c = Client::spawn(&[root.path()]);
+    let study = c.ok(
+        "study_open",
+        json!({"geometry":{"kind":"block","size_mm":[5e-7,1,1]},"mesh":{"divisions":[1,1,1]}}),
+    );
+    let id = &study["study_id"];
+    let page = c.ok("faces", json!({"study_id":id,"id":"x-"}));
+    let err = c.error(
+        "faces",
+        json!({"study_id":id,"point_mm":page["rows"][0]["point_mm"],"expect_count":1}),
+        "face_count",
+    );
+    assert_eq!(err["candidate_ids"], json!(["x-", "x+"]));
+}
 
 #[test]
 fn point_filters_combine_with_face_metadata_and_guard_edits() {
@@ -111,6 +164,8 @@ fn bracket_step_picks_metal_around_holes_and_the_curved_bore() {
             {"point_mm":[-46,0,10],"expect_count":0}
         ]}),
     );
+    assert_eq!(study["face_count"], 38);
+    check_samples(&mut c, &study, [-46, -21, 0]);
     let id = &study["study_id"];
     for (point, expected) in [
         ([-52, 6, 10], "step:16"),
@@ -129,4 +184,23 @@ fn bracket_step_picks_metal_around_holes_and_the_curved_bore() {
     );
     assert_eq!(bore["rows"][0]["id"], "step:38");
     c.ok("study_close", json!({"study_id":id,"expected_revision":1}));
+}
+
+#[test]
+#[ignore = "requires Gmsh and examples/cad/plate.step and plate.stl"]
+fn drilled_plate_samples_pick_their_own_faces() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad");
+    let mut c = Client::spawn(&[&examples]);
+    for geometry in [
+        json!({"kind":"step","path":"plate.step"}),
+        json!({"kind":"stl","path":"plate.stl","scale_to_mm":1}),
+    ] {
+        let study = c.ok(
+            "study_open",
+            json!({"geometry":geometry,"mesh":{"size_mm":2},
+                "expect_faces":[{"point_mm":[20,12,6],"expect_count":0}]}),
+        );
+        assert_eq!(study["face_count"], 7);
+        check_samples(&mut c, &study, [0, 0, 0]);
+    }
 }

@@ -210,8 +210,13 @@ returns the observed count and up to six candidate IDs.
 Use `point_mm:[x,y,z]` inline, in `faces` or in `expect_faces` to pick a face
 at a known location. A face matches if the shortest Euclidean distance to any of its
 undeformed mesh triangles is at most `tolerance_mm` (default 10⁻⁶ mm).
-An edge or vertex can match several faces. Aim inside the face. When querying
-`faces`, use `expect_count:1`. The returned `point_mm` is a sample vertex.
+An edge or vertex can match several faces. Aim inside the face.
+
+Each `faces` row includes a `point_mm` sample at the centroid of one of the
+face's mesh triangles. To check the sample, pass it back to `faces` with
+`expect_count:1` and compare the ID. Another face within `tolerance_mm` can
+still match, especially on thin parts. Recheck the selection after remeshing
+because the triangles and sample can change.
 
 For the [STEP bracket](../examples/bracket/README.md), root the server at
 `examples` and call `study_open` with `{"study_path":"bracket/bracket.json"}`.
@@ -224,7 +229,6 @@ This `faces` call picks the flat metal on the front ring (`step:36`).
 The ring center `[0,-15,74]` is in the hole and matches zero faces. On curves,
 allow for the gap between the CAD surface and its flat triangles. On this
 mesh, `"point_mm":[13,0,74],"tolerance_mm":0.1` picks the bore wall (`step:38`).
-Recheck the selection after remeshing.
 
 ### Inspect a surface or result
 

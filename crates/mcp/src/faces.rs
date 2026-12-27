@@ -76,6 +76,26 @@ fn length([x, y, z]: V3) -> f64 {
     x.hypot(y).hypot(z)
 }
 
+// A triangle's centroid is one third of each altitude from the corresponding
+// edge. Maximize its smallest clearance, keeping the first facet on ties.
+pub fn sample_points(mesh: &Mesh) -> Vec<V3> {
+    let mut points = vec![[0.; 3]; mesh.faces.len()];
+    let mut heights = vec![f64::NEG_INFINITY; mesh.faces.len()];
+    for facet in &mesh.facets {
+        let [a, b, c] = facet.nodes.map(|n| mesh.nodes[n as usize]);
+        let (ab, ac, bc) = (sub(b, a), sub(c, a), sub(c, b));
+        // Mesh validation guarantees finite, positive squared edge lengths.
+        let longest = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc)).sqrt();
+        let height = length(cross(ab, ac)) / longest;
+        let i = facet.face as usize;
+        if height > heights[i] {
+            heights[i] = height;
+            points[i] = std::array::from_fn(|k| a[k] + (ab[k] + ac[k]) / 3.);
+        }
+    }
+    points
+}
+
 // Scale edges and normals before multiplying by very large or small offsets.
 // Keep just the exponent so division by a power of two preserves exact slopes.
 fn direction(v: V3) -> V3 {
@@ -265,7 +285,7 @@ pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value> {
         let index = matches[i];
         let mut face = json!(mesh.faces[index]);
         face["face_index"] = index.into();
-        face["point_mm"] = json!(mesh.nodes[snapshot.model.points[index] as usize]);
+        face["point_mm"] = json!(snapshot.model.points[index]);
         face
     })?;
     snapshot.identify(&mut result);
@@ -275,6 +295,42 @@ pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_favor_edge_clearance_over_area_across_scales() {
+        let facet = |nodes| rattle_core::Facet {
+            nodes,
+            face: 0,
+            owner: 0,
+        };
+        for (scale, offset) in [(1e-100, 0.), (1., 1e9), (1e100, 0.)] {
+            let place = |p: V3| p.map(|x| offset + scale * x);
+            // The first triangle has more area but is long and thin. The
+            // second is inclined and its centroid is at local (1, 1, 1).
+            let mut mesh = Mesh {
+                nodes: vec![
+                    place([0.; 3]),
+                    place([3., 0., 0.]),
+                    place([0., 3., 3.]),
+                    place([300., 5., 0.]),
+                ],
+                tets: vec![[0, 1, 3, 2]],
+                facets: vec![facet([0, 1, 3]), facet([0, 1, 2])],
+                ..Mesh::default()
+            };
+            rattle_core::mesh::describe_faces(&mut mesh, &["patch".into()]).unwrap();
+            let point = sample_points(&mesh)[0];
+            assert!(near(point, place([1.; 3]), scale * 1e-14));
+
+            // Equal clearance on a reflected triangle keeps the first facet.
+            mesh.nodes[3] = place([0., 3., -3.]);
+            assert!(near(
+                sample_points(&mesh)[0],
+                place([1., 1., -1.]),
+                scale * 1e-14
+            ));
+        }
+    }
 
     #[test]
     fn distance_to_a_closed_triangle_includes_its_edges_and_vertices() {
