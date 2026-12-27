@@ -263,15 +263,8 @@ pub mod pcg;
 pub mod section;
 #[path = "serial.rt"]
 pub mod serial;
-// Share the small kernels with the standalone crate. Its coarse basis
-// uses tetrahedral interpolation, so the trilinear weights are unused here.
-#[path = "sparse/blocks.rt"]
-mod serial_blocks;
 #[path = "serial_edges.rt"]
 mod serial_edges;
-#[allow(dead_code)]
-#[path = "sparse/transfer.rt"]
-mod serial_transfer;
 pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
@@ -279,8 +272,11 @@ pub use export::{write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binar
 pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use means::{field_means, FieldMeans};
-pub use mesh::{build_mesh, mesh_stats};
+pub use mesh::{build_mesh, build_mesh_cancellable, mesh_stats};
 pub use solve::solve;
+
+// Match the standalone Rattle entry point without compiling either kernel twice.
+use sparse::{blocks as serial_blocks, transfer as serial_transfer};
 
 pub trait System: Sync {
     /// Apply K. With constrained=true, inputs vanish on locked DOFs and outputs must vanish there.

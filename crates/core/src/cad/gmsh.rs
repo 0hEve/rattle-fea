@@ -1,10 +1,10 @@
-use crate::MeshSettings;
+use crate::{mesh::check_cancel, Cancel, MeshSettings};
 use anyhow::{bail, ensure, Context, Result};
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -195,7 +195,21 @@ Save "solid.msh";
     )
 }
 
-fn execute(gmsh: &Path, work: &Path, geo: String) -> Result<(ExitStatus, String)> {
+fn wait_for_gmsh(child: &mut Child, cancel: &Cancel) -> Result<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        check_cancel(cancel)?;
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if start.elapsed() > Duration::from_secs(600) {
+            bail!("Gmsh meshing timed out after 10 minutes. Check the solid and try a coarser size_mm");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn execute(gmsh: &Path, work: &Path, geo: String, cancel: &Cancel) -> Result<(ExitStatus, String)> {
     fs::write(work.join("mesh.geo"), geo)?;
     let log = File::create(work.join("gmsh.log"))?;
     let mut command = Command::new(gmsh);
@@ -232,21 +246,21 @@ fn execute(gmsh: &Path, work: &Path, geo: String) -> Result<(ExitStatus, String)
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    check_cancel(cancel)?;
     let mut child = command
         .spawn()
         .context("Could not start Gmsh. Check RATTLE_GMSH and the native installation")?;
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(600) {
+    let status = match wait_for_gmsh(&mut child, cancel) {
+        Ok(status) => status,
+        Err(error) => {
+            // It can exit between polling and killing it. Always reap this child
+            // before releasing its working directory, even on a polling error.
             let _ = child.kill();
-            let _ = child.wait();
-            bail!("Gmsh meshing timed out after 10 minutes. Check the solid and try a coarser size_mm");
+            child.wait().context("Could not wait for Gmsh to stop")?;
+            return Err(error);
         }
-        std::thread::sleep(Duration::from_millis(20));
     };
+    check_cancel(cancel)?;
     let mut bytes = Vec::new();
     File::open(work.join("gmsh.log"))?
         .take(8192)
@@ -259,6 +273,7 @@ pub(super) fn run(
     source: Source,
     settings: &MeshSettings,
     fields: &str,
+    cancel: &Cancel,
 ) -> Result<(SourceMeasures, Vec<String>)> {
     let kind = match source {
         Source::Step => "STEP",
@@ -266,7 +281,7 @@ pub(super) fn run(
     };
     let gmsh = locate()?;
     let (mut status, mut diagnostics) =
-        execute(&gmsh, work, script(source, settings, fields, false))?;
+        execute(&gmsh, work, script(source, settings, fields, false), cancel)?;
     let mut warnings = Vec::new();
     // Splitting every patch can divide even rectangular end faces in Gmsh 4.
     // Retry only when a smooth patch (e.g. a sphere) needs multiple charts.
@@ -275,7 +290,8 @@ pub(super) fn run(
         && diagnostics.to_ascii_lowercase().contains("parametriz")
         && !work.join("node-limit.txt").exists()
     {
-        (status, diagnostics) = execute(&gmsh, work, script(source, settings, fields, true))?;
+        (status, diagnostics) =
+            execute(&gmsh, work, script(source, settings, fields, true), cancel)?;
         warnings.push(
             "Gmsh had to split curved STL patches. Inspect all face IDs before applying loads."
                 .into(),

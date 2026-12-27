@@ -2,6 +2,7 @@ use super::*;
 use crate::viewport::Pick;
 use std::time::Instant;
 
+mod cancellation;
 mod face_sizing;
 mod refinement;
 

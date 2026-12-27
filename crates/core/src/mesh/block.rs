@@ -1,5 +1,5 @@
-use super::describe_faces;
-use crate::{Facet, Mesh, MeshSettings, MAX_NODES, V3};
+use super::{check_cancel, describe_faces};
+use crate::{Cancel, Facet, Mesh, MeshSettings, MAX_NODES, V3};
 use anyhow::{ensure, Context, Result};
 
 // Each cell contributes six tets. There are fewer cells than nodes, so after
@@ -16,7 +16,7 @@ const PATHS: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
-pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
+pub(super) fn generate(size: V3, settings: &MeshSettings, cancel: &Cancel) -> Result<Mesh> {
     ensure!(
         !settings.split_stl_planes,
         "split_stl_planes applies only to STL imports"
@@ -97,6 +97,7 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
     for k in 0..=nz {
         let z = coordinate(2, k);
         for j in 0..=ny {
+            check_cancel(cancel)?;
             let y = coordinate(1, j);
             for i in 0..=nx {
                 mesh.nodes.push([coordinate(0, i), y, z]);
@@ -120,6 +121,7 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
     });
     for k in 0..nz {
         for j in 0..ny {
+            check_cancel(cancel)?;
             for i in 0..nx {
                 let cell = [i, j, k];
                 let a = (i + (nx + 1) * (j + (ny + 1) * k)) as u32;
@@ -149,6 +151,7 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
             }
         }
     }
+    check_cancel(cancel)?;
     describe_faces(
         &mut mesh,
         &["x-", "x+", "y-", "y+", "z-", "z+"].map(String::from),

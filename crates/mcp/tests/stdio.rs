@@ -323,6 +323,74 @@ fn study_files_round_trip_core_json_across_processes_inside_authorized_roots() {
 
 #[cfg(unix)]
 #[test]
+fn cancelling_running_gmsh_reaps_the_child_and_unblocks_the_next_request() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    let root = tempdir().unwrap();
+    let scratch = tempdir().unwrap();
+    let ready = root.path().join("ready");
+    let helper = root.path().join("gmsh");
+    // exec keeps the same PID. A natural exit would take much longer than cancellation.
+    fs::write(&helper, "#!/bin/sh\necho $$ > \"$READY\"\nexec sleep 15\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut c = Client::spawn_with(&[&examples], |command| {
+        command
+            .env("RATTLE_GMSH", helper)
+            .env("READY", &ready)
+            .env("TMPDIR", scratch.path());
+    });
+    c.send(
+        json!({"jsonrpc":"2.0","id":"cad","method":"tools/call",
+        "params":{"_meta":meta(),"name":"study_open","arguments":{
+            "study_path":"bar-stl.json","solve":true,"request_key":"retry"
+        }}})
+        .to_string()
+        .as_bytes(),
+    );
+    let start = Instant::now();
+    let pid = loop {
+        if let Some(pid) = fs::read_to_string(&ready)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+        {
+            break pid;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Gmsh helper did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let running = || {
+        Command::new("kill")
+            .arg("-0")
+            .arg(pid.to_string())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(running());
+    let start = Instant::now();
+    c.send(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"cad"}}"#);
+    // Client checks the next response ID, so a late reply to "cad" also fails.
+    let study = c.ok(
+        "study_open",
+        json!({"preset":"axial_bar","solve":true,"request_key":"retry"}),
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(study["revision"], 1);
+    assert!(!running(), "Gmsh helper still exists after cancellation");
+    assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn neither_input_nor_overwrite_follows_leaf_or_directory_symlinks() {
     use std::os::unix::fs::symlink;
     let root = tempdir().unwrap();

@@ -140,8 +140,8 @@ impl Rows<'_> {
                 }
             }
             let mut pivot = d;
-            for a in 0..3 {
-                pivot[a][a] *= 1.0 + shift;
+            for (a, row) in pivot.iter_mut().enumerate() {
+                row[a] *= 1.0 + shift;
             }
             for p in self.start[i]..self.start[i + 1] {
                 let j = self.columns[p] as usize;
@@ -269,10 +269,11 @@ impl pcg::Operator for System<'_> {
         head.fill(end);
         let mut links = Vec::with_capacity(rows.columns.len());
         for i in 0..x.len() {
-            for p in rows.start[i]..rows.start[i + 1] {
-                let j = rows.columns[p] as usize;
+            for &column in &rows.columns[rows.start[i]..rows.start[i + 1]] {
+                let j = column as usize;
+                let p = links.len() as u32;
                 links.push((i as u32, head[j]));
-                head[j] = p as u32;
+                head[j] = p;
             }
         }
         let mut cols = Vec::with_capacity(degree);
@@ -532,8 +533,7 @@ pub(crate) fn iterate(
     // A geometric sweep gives nearby nodes similar elimination ranks even
     // when the input numbers all surface nodes before the interior.
     let mut order = Vec::with_capacity(n);
-    for i in 0..n {
-        let [a, b, c] = problem.nodes[i];
+    for (i, &[a, b, c]) in problem.nodes.iter().enumerate() {
         order.push((a + b + c, i));
     }
     order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

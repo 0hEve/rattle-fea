@@ -38,6 +38,10 @@ pub struct Call {
 }
 
 impl Call {
+    pub fn cancel_flag(&self) -> &rattle_core::Cancel {
+        &self.cancelled
+    }
+
     fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }

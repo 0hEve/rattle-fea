@@ -159,10 +159,15 @@ remain stable. For imported geometry, a reused tag may describe a different
 surface. Use [checked refinement](#keep-supports-and-loads-during-refinement)
 when keeping the same setup.
 
-**Cancel** signals the solver and prevents pending results from being
-installed. A mesher call already in progress can finish before cancellation
-is acknowledged. Exports are staged beside the chosen destination. An
-interrupted export leaves the previous file intact.
+**Cancel** signals the solver or mesher and discards pending results. It
+stops the current Gmsh process. Other meshing stages check for cancellation
+between steps. Cancelling a remesh keeps the displayed mesh and solution.
+If you cancel while opening another CAD study, the previous meshed study
+returns unless you have edited the new study. Cancelling the initial mesh
+at startup leaves the study open without a mesh.
+
+Exports are staged beside the chosen destination. An interrupted export
+leaves the previous file intact.
 
 **Export** writes [node CSV, element CSV or ParaView VTU](cli.md#read-and-export-a-solution)
 from the current solution. The CSV files contain the full nodal and elemental
@@ -176,10 +181,12 @@ displacements, reactions, full stress tensors, von Mises stress and IDs.
 cargo test --locked -p rattle-desktop
 cargo test --locked -p rattle-desktop import_solve_and_confirm_cad_remesh -- --ignored
 cargo test --locked -p rattle-desktop refine_loaded_bracket -- --ignored
+cargo test --locked -p rattle-desktop cancel_running_cad -- --ignored
 ```
 
-The last two commands require Gmsh. The bar test checks STL units, the axial
+The last three commands require Gmsh. The bar test checks STL units, the axial
 solution and the remesh confirmation. The bracket test checks cancellation
 and a changed CAD file, then refines and solves again with both fixed seats
-and the original thrust. Tests drive egui with synthetic input. Run the
+and the original thrust. The cancellation test interrupts Gmsh during startup,
+open and refinement. Tests drive egui with synthetic input. Run the
 native app to inspect GPU rendering and platform file dialogs.
