@@ -1,4 +1,4 @@
-use super::{gmsh, msh::read, warn_resolution};
+use super::{gmsh, msh::read, warn_resolution, warn_step_areas};
 use crate::{
     build_mesh, mesh_stats, solve, Cancel, Constraint, FaceSize, Geometry, Load, Mesh,
     MeshSettings, Study, V3,
@@ -74,6 +74,36 @@ fn source_measurements_are_positive_finite_and_complete() {
 }
 
 #[test]
+fn step_areas_match_sparse_ids_and_report_only_the_largest_errors() {
+    let check = |areas: [f64; 3], text: &str| {
+        let (mut mesh, ids, _) = parse(&TETRA, &SURFACE, [1, 2, 3, 4]).unwrap();
+        crate::mesh::describe_faces(&mut mesh, &ids).unwrap();
+        for (face, area) in mesh.faces.iter_mut().zip(areas) {
+            face.area_mm2 = area;
+        }
+        warn_step_areas(&mut mesh, text.as_bytes()).map(|()| mesh.warnings)
+    };
+    let source = "step:73 300 step:4 100 \r\nstep:9 200 ";
+    assert!(check([102., 196., 300.], source).unwrap().is_empty());
+    let warnings = check([97., 220., 225.], source).unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("3 faces"));
+    assert!(warnings[0].contains("step:73 -25.0%, step:9 +10.0%"));
+    assert!(!warnings[0].contains("step:4"));
+    for bad in [
+        "",
+        "step:4 100",
+        "step:1 1",
+        "step:9",
+        "step:9 0",
+        "step:9 NaN",
+    ] {
+        let text = format!("step:4 100 step:73 300 {bad}");
+        assert!(check([100., 200., 300.], &text).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn resolution_checks_both_measures_in_both_directions_and_separates_sizing() {
     let check = |volume, area, size| {
         let mut warnings = Vec::new();
@@ -143,6 +173,87 @@ fn step_fixture(dir: &tempfile::TempDir, solid: &str) -> Geometry {
     Geometry::Step {
         path: dir.path().join("part.step"),
     }
+}
+
+#[test]
+#[ignore = "requires native Gmsh with OpenCASCADE and HXT"]
+fn pressure_patch_warns_despite_accurate_solid_totals_and_clears_on_refinement() {
+    fn patch(mesh: &Mesh) -> &crate::Face {
+        mesh.faces.iter().find(|f| f.min_mm[2] > 27.99).unwrap()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let geometry = step_fixture(
+        &dir,
+        "Box(1)={0,0,0,80,40,20};
+         Cylinder(2)={40,20,20,0,0,8,2};
+         BooleanUnion{Volume{1}; Delete;}{Volume{2}; Delete;}",
+    );
+    let settings = MeshSettings {
+        min_size_mm: Some(4.),
+        ..Default::default()
+    };
+    let mesh = build_mesh(&geometry, &settings).unwrap();
+    let top = patch(&mesh);
+    let base = mesh.faces.iter().find(|f| f.max_mm[2] < 1e-8).unwrap();
+    let exact = 4. * std::f64::consts::PI;
+    let stats = mesh_stats(&mesh).unwrap();
+    let area: f64 = mesh.faces.iter().map(|f| f.area_mm2).sum();
+    assert!((stats.volume_mm3 / (64_000. + 8. * exact) - 1.).abs() < 0.001);
+    assert!((area / (11_200. + 32. * std::f64::consts::PI) - 1.).abs() < 0.001);
+    assert!(top.area_mm2 < 0.9 * exact);
+    assert_eq!(stats.warnings, mesh.warnings);
+    let warning = &mesh.warnings[0];
+    assert!(warning.contains(&format!("{} -", top.id)) && warning.contains("pressure"));
+    let study = Study {
+        geometry,
+        mesh: settings,
+        constraints: vec![Constraint {
+            face: base.id.clone(),
+            lock: [true; 3],
+        }],
+        loads: vec![Load::Pressure {
+            face: top.id.clone(),
+            mpa: 2.,
+        }],
+        ..Default::default()
+    };
+    let solved = solve(&mesh, &study, &Cancel::new(false), &|_, _| {}).unwrap();
+    assert!((solved.summary.applied_n[2] + 2. * top.area_mm2).abs() < 1e-8);
+    assert!(solved.summary.warnings.contains(warning));
+
+    let refined = MeshSettings {
+        curvature_samples: 40,
+        ..Default::default()
+    };
+    let fine = build_mesh(&study.geometry, &refined).unwrap();
+    assert!((patch(&fine).area_mm2 / exact - 1.).abs() < 0.01);
+    assert!(!fine.warnings.iter().any(|w| w.contains("STEP face area")));
+}
+
+#[test]
+#[ignore = "requires native Gmsh with OpenCASCADE and HXT"]
+fn many_small_bores_share_one_bounded_warning_across_area_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let geometry = step_fixture(
+        &dir,
+        "Box(1)={0,0,0,140,52,20};
+         For i In {0:11}
+           Cylinder(i+2)={20+20*(i%6),14+24*Floor(i/6),-1,0,0,22,2};
+         EndFor
+         BooleanDifference{Volume{1}; Delete;}{Volume{2:13}; Delete;}",
+    );
+    let settings = MeshSettings {
+        min_size_mm: Some(4.),
+        ..Default::default()
+    };
+    let mesh = build_mesh(&geometry, &settings).unwrap();
+    assert_eq!(mesh.faces.len(), 18);
+    assert_eq!(mesh.warnings.len(), 1, "{:?}", mesh.warnings);
+    let warning = &mesh.warnings[0];
+    assert!(warning.contains("12 faces"), "{warning}");
+    assert_eq!(warning.matches("step:").count(), 2);
+    assert!(warning.len() <= 160);
 }
 
 #[test]

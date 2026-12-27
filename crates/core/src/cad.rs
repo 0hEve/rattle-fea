@@ -8,7 +8,9 @@ mod units;
 
 use crate::{mesh, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
 use anyhow::{bail, ensure, Context, Result};
+use std::collections::HashMap;
 use std::fs::File;
+use std::io::{BufRead, BufReader};
 
 /// Mesh one STEP solid or one closed, oriented STL shell in millimetres.
 pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
@@ -86,11 +88,73 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         area.value,
         settings.size_mm,
     );
+    if kind == "step" {
+        let areas = File::open(work.join("step-areas.txt"))
+            .context("Gmsh did not report STEP face areas")?;
+        warn_step_areas(&mut mesh, BufReader::new(areas))?;
+    }
     mesh.warnings.extend(warnings);
     if kind == "stl" {
         mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
     }
     Ok(mesh)
+}
+
+fn warn_step_areas(mesh: &mut Mesh, source: impl BufRead) -> Result<()> {
+    // Tags can be sparse. Match each source ID exactly once, independent of
+    // record order, and keep only the two worst errors for the warning.
+    let mut remaining: HashMap<_, _> = mesh
+        .faces
+        .iter()
+        .map(|f| (f.id.as_str(), f.area_mm2))
+        .collect();
+    let mut count = 0;
+    let mut worst = [("", 0.0_f64); 2];
+    for line in source.lines() {
+        let line = line?;
+        let mut fields = line.split_ascii_whitespace();
+        while let Some(id) = fields.next() {
+            let (id, area) = remaining
+                .remove_entry(id)
+                .context("Duplicate or unknown STEP face in Gmsh area measurements")?;
+            let reference = fields
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.)
+                .context("Invalid or missing Gmsh STEP face area")?;
+            let error = (area - reference) / reference * 100.;
+            ensure!(error.is_finite(), "STEP face area error is out of range");
+            if error.abs() > 2. {
+                count += 1;
+                let mut candidate = (id, error);
+                for slot in &mut worst {
+                    if candidate.1.abs() > slot.1.abs() {
+                        std::mem::swap(slot, &mut candidate);
+                    }
+                }
+            }
+        }
+    }
+    ensure!(remaining.is_empty(), "Missing Gmsh STEP face areas");
+    if count > 0 {
+        let noun = if count == 1 { "face" } else { "faces" };
+        let sample = worst
+            .iter()
+            .take(count)
+            .map(|(id, error)| {
+                if error.abs() < 1e4 {
+                    format!("{id} {error:+.1}%")
+                } else {
+                    format!("{id} {error:+.1e}%")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        mesh.warnings.push(format!(
+            "STEP face area error >2% on {count} {noun}. Worst {sample}. Clear min_size_mm, refine and recheck pressure loads."
+        ));
+    }
+    Ok(())
 }
 
 fn warn_resolution(

@@ -94,6 +94,14 @@ show how to compare bending and pressure results.
   `curvature_samples` for curves. A high minimum can prevent curvature
   refinement. Check individual loaded faces too. Local errors can cancel
   in the totals.
+* **STEP face areas.** During import, each face's triangle area sum is compared
+  with its OpenCASCADE area before meshing, matched by surface tag. A difference
+  over 2% in either direction counts even when the totals pass. One warning
+  gives the count and up to two worst face IDs with signed percentages relative
+  to the original areas. On a flat face, a 10% area loss also reduces the force
+  from a uniform pressure by 10%. Clear `min_size_mm` if it limits refinement,
+  [refine the loaded faces](local-sizing.md) and check the resultant again.
+  STL has no matching CAD faces, so only its whole-shell measures are compared.
 * **Thin spans.** A CAD solid whose shortest axis-aligned bounding-box span
   is below three times the global `size_mm` triggers a bending warning.
   This heuristic can miss angled or local thin walls. [Local sizing](local-sizing.md)
@@ -168,15 +176,23 @@ With the repository root as the current directory and Gmsh configured, run
 the small native imports, STEP unit checks and malformed-input tests.
 
 ```sh
-cargo test --locked -p rattle-core --lib cad:: -- --include-ignored
+cargo test --locked -p rattle-core --lib cad:: -- --include-ignored --skip dense_subdivided_cube
 cargo test --locked -p rattle-core --test cad -- --include-ignored
 ```
 
 The first command generates a STEP cylinder with a 2 mm radius and a 20 mm
-height, a 150 × 5 × 2.5 mm beam and a thin sheet in temporary directories.
+height, a 150 × 5 × 2.5 mm beam, a thin sheet, a pressure pad and a plate
+with 12 bores in temporary directories.
+
 With Gmsh 5.0.0, setting both the target and minimum to 4 mm gives about
 169 mm³ of mesh volume for the 251 mm³ cylinder. The beam retains its
 volume at a 4 mm target, yet the 2.5 mm span still warrants a refinement check.
+
+On the 80 × 40 × 20 mm block with a raised circular pad of radius 2 mm, the
+same coarse settings keep both solid totals within 0.1%. The pad loses 12.9%
+of its area. At 2 MPa, the mesh carries 21.89 N. The original STEP area gives
+25.13 N. Clearing the minimum and using 40 curvature samples brings the pad
+area error below 1% in both Gmsh versions listed above.
 
 The optional dense bar test requests 0.19 mm spacing. Allow several GiB of
 available memory. It checks the volume, face areas and connectivity near the
