@@ -1,6 +1,17 @@
 # Static solid verification plan
 
-**Proposed v1 checks.** The sources describe existing tools and analytical solutions. We checked the reference values by calculation. Rattle’s accuracy and capacity remain untested here.
+The cases below describe the original acceptance criteria. Match each finding to
+the discretization, material, boundary conditions and solver tolerance tested.
+
+## Reproduce the checks
+
+- [Element tests](../crates/core/tests/numerics.rs) and [equilibrium tests](../crates/core/tests/equilibrium.rs) cover the numerical kernels and force and moment balance.
+- [Bending and pressure convergence](convergence.md) measures error against analytical solutions across three mesh sizes.
+- [The independent plate check](../tools/validation/plate.py) solves the same imported tetrahedra with scikit-fem and compares the fields. Agreement checks the equations on that mesh. It cannot establish that the mesh resolves a stress concentration.
+- [Performance measurements](performance.md) include raw samples, tolerances and reproducible commands for the million-node block and fine STEP cases.
+- [Agent workflow checks](agent-research.md) run through the same local MCP interface a client uses. They cover face selection, refinement, reopening a study and querying solved fields.
+
+## Scope
 
 Limit v1 to one connected 3D solid, small displacements, static loads and homogeneous isotropic linear elasticity. Exclude contact, plasticity, large rotations and near-incompressibility. Show Young’s modulus `E`, Poisson’s ratio `ν` and units for every preset. A stress plot alone cannot establish safety.
 

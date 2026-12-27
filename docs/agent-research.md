@@ -1,7 +1,16 @@
 # Designing Rattle FEA for coding agents
 
-**Proposal only.** The tools and limits below are recommendations for Rattle.
-The example uses hypothetical inputs and analytical targets.
+These design notes record the original research and proposed interface.
+Use the [current tool reference](mcp.md) for exact arguments and limits.
+The [working bracket example](../examples/mcp/bracket.py) starts from STEP,
+checks the three intended faces, solves and saves a reusable study.
+
+The [native build workflow](../.github/workflows/native.yml) exercises the
+stdio server against actual STEP and STL files on macOS, Windows and Linux.
+To repeat the CAD tests locally, [install Gmsh](install-gmsh.md) and run
+`cargo test --locked -p rattle-mcp -- --ignored --skip million_node --test-threads=1`.
+The separate million-node tests can be run with
+`cargo test --release --locked -p rattle-mcp million_node -- --ignored --test-threads=1`.
 
 An agent should be able to explain **which surface took the load, in what units,
 on which revision, and how the answer was checked** without reading a million
