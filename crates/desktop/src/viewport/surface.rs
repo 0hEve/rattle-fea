@@ -1,0 +1,442 @@
+use std::{collections::HashMap, ops::Range};
+
+use bytemuck::{Pod, Zeroable};
+use glam::DVec3;
+use rattle_core::{Mesh, V3};
+
+use super::Pick;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Vertex {
+    pub(super) position: [f32; 3],
+    pub(super) motion: [f32; 3],
+    pub(super) normal: [i8; 4],
+    // Neighbor normal across the opposite edge. w distinguishes physical
+    // creases (+1) from smooth face boundaries (-1) and interior edges (0).
+    pub(super) neighbor: [i8; 4],
+    pub(super) face: u32,
+}
+
+fn pack(n: DVec3, kind: i8) -> [i8; 4] {
+    let [x, y, z] = (n * 127.0).round().to_array();
+    [x as i8, y as i8, z as i8, kind]
+}
+
+pub(super) struct Node {
+    pub base: DVec3,
+    pub motion: DVec3,
+    id: usize,
+}
+
+impl Node {
+    pub fn at(&self, warp: f64) -> DVec3 {
+        self.base + self.motion * warp
+    }
+}
+
+pub(super) struct Surface {
+    pub nodes: Vec<Node>,
+    pub triangles: Vec<[u32; 3]>,
+    pub origin: DVec3,
+    pub radius: f64,
+    pub max_motion: f64,
+    tree: Vec<Branch>,
+    order: Vec<usize>,
+}
+
+impl Surface {
+    /// Compact only boundary nodes. Triangle indices retain Mesh::facets order,
+    /// so the draw, the pick and the raw element scalar always share an owner.
+    pub fn new(mesh: &Mesh, displacement: &[V3]) -> Self {
+        let mut remap = vec![u32::MAX; mesh.nodes.len()];
+        let mut nodes = Vec::new();
+        let mut extent = Bounds::empty();
+        let mut max_motion = 0.0_f64;
+        let triangles: Vec<_> = mesh
+            .facets
+            .iter()
+            .map(|facet| {
+                facet.nodes.map(|index| {
+                    let id = index as usize;
+                    if remap[id] == u32::MAX {
+                        remap[id] = nodes.len() as u32;
+                        let base = DVec3::from_array(mesh.nodes[id]);
+                        let motion = displacement.get(id).copied().unwrap_or_default().into();
+                        extent.include(base);
+                        nodes.push(Node { base, motion, id });
+                        max_motion = max_motion.max(motion.length_squared());
+                    }
+                    remap[id]
+                })
+            })
+            .collect();
+        // Subtract in f64 before converting to GPU floats. Imported models can
+        // be far from the origin compared to the size of their local features.
+        let origin = (extent.lo + extent.hi) * 0.5;
+        for node in &mut nodes {
+            node.base -= origin;
+        }
+        let centers: Vec<_> = triangles
+            .iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|i| nodes[i as usize].base);
+                (a + b + c) / 3.0
+            })
+            .collect();
+        let mut tree = Vec::new();
+        let mut order: Vec<_> = (0..triangles.len()).collect();
+        build_tree(&mut tree, &mut order, 0, &centers, &nodes, &triangles);
+        Self {
+            nodes,
+            triangles,
+            origin,
+            tree,
+            order,
+            radius: ((extent.hi - extent.lo).length() * 0.5).max(f64::EPSILON),
+            max_motion: max_motion.sqrt(),
+        }
+    }
+
+    pub fn points(&self, triangle: usize, warp: f64) -> [DVec3; 3] {
+        self.triangles[triangle].map(|i| self.nodes[i as usize].at(warp))
+    }
+
+    pub fn vertices(&self, mesh: &Mesh) -> Vec<Vertex> {
+        // Tangential CAD faces and STL patch seams share shading normals.
+        // Only nodes on a physical crease need a separate normal per face.
+        let mut smooth = vec![DVec3::ZERO; self.nodes.len()];
+        let mut crease = vec![false; self.nodes.len()];
+        let normals: Vec<_> = self
+            .triangles
+            .iter()
+            .enumerate()
+            .map(|(i, tri)| {
+                let [a, b, c] = self.points(i, 0.0);
+                let area = (b - a).cross(c - a);
+                for &n in tri {
+                    smooth[n as usize] += area;
+                }
+                area.normalize_or_zero()
+            })
+            .collect();
+
+        let mut vertices = Vec::<Vertex>::with_capacity(self.triangles.len() * 3);
+        let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
+        for (i, tri) in self.triangles.iter().enumerate() {
+            let face = mesh.facets[i].face;
+            for k in 0..3 {
+                let n = &self.nodes[tri[k] as usize];
+                let a = tri[(k + 1) % 3];
+                let b = tri[(k + 2) % 3];
+                let edge = (a.min(b), a.max(b));
+                let neighbor = if let Some(other) = edges.remove(&edge) {
+                    let j: usize = other / 3;
+                    let kind = if normals[i].dot(normals[j]) < 0.75 {
+                        crease[a as usize] = true;
+                        crease[b as usize] = true;
+                        127
+                    } else if mesh.facets[j].face != face {
+                        -127
+                    } else {
+                        0
+                    };
+                    vertices[other].neighbor = pack(normals[i], kind);
+                    pack(normals[j], kind)
+                } else {
+                    edges.insert(edge, vertices.len());
+                    pack(DVec3::ZERO, 127)
+                };
+                vertices.push(Vertex {
+                    position: n.base.as_vec3().to_array(),
+                    motion: n.motion.as_vec3().to_array(),
+                    normal: [0; 4],
+                    neighbor,
+                    face,
+                });
+            }
+        }
+        let mut split = HashMap::<_, DVec3>::new();
+        for (i, tri) in self.triangles.iter().enumerate() {
+            for &n in tri {
+                if crease[n as usize] {
+                    *split.entry((n, mesh.facets[i].face)).or_default() += normals[i];
+                }
+            }
+        }
+        for (i, tri) in self.triangles.iter().enumerate() {
+            for (k, &n) in tri.iter().enumerate() {
+                let vertex = &mut vertices[3 * i + k];
+                let sharp = crease[n as usize];
+                let normal = if sharp {
+                    split[&(n, vertex.face)]
+                } else {
+                    smooth[n as usize]
+                }
+                .normalize_or_zero();
+                let normal = if normal.dot(normals[i]) < 0.75 {
+                    normals[i]
+                } else {
+                    normal
+                };
+                vertex.normal = pack(normal, if sharp { 127 } else { 0 });
+            }
+        }
+        vertices
+    }
+
+    pub fn pick(&self, mesh: &Mesh, origin: DVec3, dir: DVec3, warp: f64) -> Option<Pick> {
+        let mut best = f64::INFINITY;
+        let mut hit = None;
+        let mut index = 0;
+        while let Some(branch) = self.tree.get(index) {
+            if !branch.intersects(origin, dir, warp, best) {
+                index = branch.skip;
+                continue;
+            }
+            index += 1;
+            for &id in &self.order[branch.leaves.clone()] {
+                let tri = self.points(id, warp);
+                if let Some(t) = ray_triangle(origin, dir, tri) {
+                    if t < best {
+                        let point = origin + dir * t;
+                        let distances = tri.map(|p| p.distance_squared(point));
+                        let corner = (0..3)
+                            .min_by(|&a, &b| distances[a].total_cmp(&distances[b]))
+                            .unwrap();
+                        let facet = mesh.facets[id];
+                        hit = Some(Pick {
+                            face: facet.face as usize,
+                            node: self.nodes[self.triangles[id][corner] as usize].id,
+                            element: facet.owner as usize,
+                        });
+                        best = t;
+                    }
+                }
+            }
+        }
+        hit
+    }
+}
+
+// Double-sided Möller–Trumbore. Use a relative parallel test so this works
+// both for tiny CAD details and for models spanning thousands of millimeters.
+fn ray_triangle(origin: DVec3, dir: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64> {
+    let ab = b - a;
+    let ac = c - a;
+    let p = dir.cross(ac);
+    let det = ab.dot(p);
+    if det.abs() <= f64::EPSILON * ab.length() * ac.length() {
+        return None;
+    }
+    let from_a = origin - a;
+    let u = from_a.dot(p) / det;
+    let q = from_a.cross(ab);
+    let v = dir.dot(q) / det;
+    let t = ac.dot(q) / det;
+    let eps = 1e-12;
+    (u >= -eps && v >= -eps && u + v <= 1.0 + eps && t >= 0.0).then_some(t)
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    lo: DVec3,
+    hi: DVec3,
+}
+
+impl Bounds {
+    fn empty() -> Self {
+        Self {
+            lo: DVec3::splat(f64::INFINITY),
+            hi: DVec3::splat(f64::NEG_INFINITY),
+        }
+    }
+
+    fn include(&mut self, p: DVec3) {
+        self.lo = self.lo.min(p);
+        self.hi = self.hi.max(p);
+    }
+}
+
+// A flat bounding volume hierarchy. Children follow their parent in memory,
+// and a miss jumps over the entire subtree. Bounding base and displacement
+// separately keeps the tree valid while the deformation slider is moving.
+struct Branch {
+    base: Bounds,
+    motion: Bounds,
+    skip: usize,
+    leaves: Range<usize>,
+}
+
+impl Branch {
+    fn intersects(&self, origin: DVec3, dir: DVec3, warp: f64, mut far: f64) -> bool {
+        let d0 = self.motion.lo * warp;
+        let d1 = self.motion.hi * warp;
+        let lo = self.base.lo + d0.min(d1);
+        let hi = self.base.hi + d0.max(d1);
+        let mut near = 0.0_f64;
+        for k in 0..3 {
+            if dir[k] == 0.0 {
+                if origin[k] < lo[k] || origin[k] > hi[k] {
+                    return false;
+                }
+            } else {
+                let a = (lo[k] - origin[k]) / dir[k];
+                let b = (hi[k] - origin[k]) / dir[k];
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+                if far < near {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+fn build_tree(
+    tree: &mut Vec<Branch>,
+    order: &mut [usize],
+    start: usize,
+    centers: &[DVec3],
+    nodes: &[Node],
+    triangles: &[[u32; 3]],
+) -> usize {
+    let index = tree.len();
+    tree.push(Branch {
+        base: Bounds::empty(),
+        motion: Bounds::empty(),
+        skip: 0,
+        leaves: 0..0,
+    });
+    if order.len() <= 8 {
+        let branch = &mut tree[index];
+        branch.leaves = start..start + order.len();
+        for &id in order.iter() {
+            for i in triangles[id] {
+                let node = &nodes[i as usize];
+                branch.base.include(node.base);
+                branch.motion.include(node.motion);
+            }
+        }
+    } else {
+        let mut bounds = Bounds::empty();
+        for &id in order.iter() {
+            bounds.include(centers[id]);
+        }
+        let axis = (bounds.hi - bounds.lo).max_position();
+        let mid = order.len() / 2;
+        order.select_nth_unstable_by(mid, |&i, &j| centers[i][axis].total_cmp(&centers[j][axis]));
+        let (left, right) = order.split_at_mut(mid);
+        let l = build_tree(tree, left, start, centers, nodes, triangles);
+        let r = build_tree(tree, right, start + mid, centers, nodes, triangles);
+        for child in [l, r] {
+            let (base, motion) = (tree[child].base, tree[child].motion);
+            tree[index].base.include(base.lo);
+            tree[index].base.include(base.hi);
+            tree[index].motion.include(motion.lo);
+            tree[index].motion.include(motion.hi);
+        }
+    }
+    tree[index].skip = tree.len();
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rattle_core::Facet;
+
+    #[test]
+    #[ignore = "builds a one-million-node block and its draw buffers"]
+    fn million_node_block_only_uploads_the_skin() {
+        let study = rattle_core::Study::default();
+        let settings = rattle_core::MeshSettings {
+            divisions: Some([99; 3]),
+            ..study.mesh
+        };
+        let mesh = rattle_core::build_mesh(&study.geometry, &settings).unwrap();
+        assert_eq!(mesh.nodes.len(), 1_000_000);
+        let surface = Surface::new(&mesh, &[]);
+        assert_eq!(surface.nodes.len(), 1_000_000 - 98_usize.pow(3));
+        assert_eq!(surface.triangles.len(), 117_612);
+        assert_eq!(surface.vertices(&mesh).len(), 3 * 117_612);
+        let hit = surface
+            .pick(&mesh, DVec3::Z * surface.radius, -DVec3::Z, 0.)
+            .unwrap();
+        assert_eq!(mesh.faces[hit.face].id, "z+");
+        assert!(mesh.tets[hit.element].contains(&(hit.node as u32)));
+    }
+
+    #[test]
+    fn small_features_survive_large_cad_offsets_and_parallel_rays_miss() {
+        let mesh = Mesh {
+            nodes: vec![[1e9, 0., 0.], [1e9 + 1e-4, 0., 0.], [1e9, 1e-4, 0.]],
+            facets: vec![Facet {
+                nodes: [0, 1, 2],
+                owner: 8,
+                face: 3,
+            }],
+            ..Mesh::default()
+        };
+        let s = Surface::new(&mesh, &[]);
+        let vertices = s.vertices(&mesh);
+        assert_ne!(vertices[0].position, vertices[1].position);
+        let point = DVec3::new(1e9 + 0.8e-4, 0.1e-4, 0.) - s.origin;
+        assert!(s.pick(&mesh, point, DVec3::X, 0.).is_none());
+        let hit = s.pick(&mesh, point + DVec3::Z, -DVec3::Z, 0.).unwrap();
+        assert_eq!((hit.face, hit.node, hit.element), (3, 1, 8));
+    }
+
+    #[test]
+    fn nearest_visible_tet_and_node_track_warp_without_rebuilding() {
+        let mut mesh = Mesh::default();
+        for i in 0..20 {
+            let k = 3 * i;
+            mesh.nodes
+                .extend([[0., 0., i as f64], [10., 0., i as f64], [0., 10., i as f64]]);
+            mesh.facets.push(Facet {
+                face: i,
+                owner: i + 70,
+                nodes: [k, k + 1, k + 2],
+            });
+        }
+        let mut motion = vec![[0.; 3]; mesh.nodes.len()];
+        motion[0..3].fill([0., 0., 10.]);
+        let s = Surface::new(&mesh, &motion);
+        let origin = DVec3::new(8., 1., 40.) - s.origin;
+        let a = s.pick(&mesh, origin, -DVec3::Z, 0.).unwrap();
+        assert_eq!((a.face, a.node, a.element), (19, 58, 89));
+        let b = s.pick(&mesh, origin, -DVec3::Z, 3.).unwrap();
+        assert_eq!((b.face, b.node, b.element), (0, 1, 70));
+        assert!(s.pick(&mesh, origin, DVec3::Z, 0.).is_none());
+        assert!(s
+            .pick(&mesh, origin + DVec3::Y * 2., -DVec3::Z, 0.)
+            .is_none());
+    }
+
+    #[test]
+    fn coplanar_interior_edges_are_hidden_but_region_borders_remain() {
+        let mut mesh = Mesh {
+            nodes: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            facets: vec![
+                Facet {
+                    face: 0,
+                    owner: 0,
+                    nodes: [0, 1, 2],
+                },
+                Facet {
+                    face: 0,
+                    owner: 1,
+                    nodes: [0, 2, 3],
+                },
+            ],
+            ..Mesh::default()
+        };
+        let s = Surface::new(&mesh, &[]);
+        let vertices = s.vertices(&mesh);
+        assert_eq!(vertices.iter().filter(|v| v.neighbor[3] != 0).count(), 4);
+        mesh.facets[1].face = 1;
+        assert!(s.vertices(&mesh).iter().all(|v| v.neighbor[3] != 0));
+    }
+}
