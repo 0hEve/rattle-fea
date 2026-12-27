@@ -113,6 +113,12 @@ fn changing_stl_plane_splitting_requires_new_picks_and_drops_inherited_sizes() {
         }),
     );
     assert_eq!(assigned["mesh_settings"]["split_stl_planes"], true);
+    let unchanged = c.ok(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":2,"mesh":{"split_stl_planes":true}}),
+    );
+    assert_eq!(unchanged["changed"], false);
+    assert_eq!(unchanged["mesh_settings"]["face_sizes"], sizes);
     c.ok(
         "write",
         json!({
@@ -128,6 +134,7 @@ fn changing_stl_plane_splitting_requires_new_picks_and_drops_inherited_sizes() {
         args["mesh"] = json!({"split_stl_planes":false});
         c.error(name, args.clone(), "reselect_faces");
         args["constraints"] = json!([]);
+        c.error(name, args.clone(), "reselect_faces");
         args["loads"] = json!([]);
         let cleared = c.ok(name, args);
         assert_eq!(cleared["ready"], false);
