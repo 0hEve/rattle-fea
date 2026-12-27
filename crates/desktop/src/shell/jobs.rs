@@ -189,6 +189,7 @@ impl Work {
     fn run(self, cancel: &Cancel, progress: &rattle_core::Progress<'_>) -> Result<Output> {
         match self {
             Work::Mesh(geometry, settings, previous) => {
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Meshing cancelled");
                 let check_source = || -> Result<()> {
                     if let Some(source) = &previous {
                         source.check(&geometry).context(
@@ -203,10 +204,13 @@ impl Work {
                     None => CadSource::capture(&geometry)?.map(Arc::new),
                 };
                 let staged = source.as_ref().map(|s| s.geometry());
-                let mesh =
-                    rattle_core::build_mesh(staged.as_ref().unwrap_or(&geometry), &settings)?;
-                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Meshing cancelled");
+                let mesh = rattle_core::build_mesh_cancellable(
+                    staged.as_ref().unwrap_or(&geometry),
+                    &settings,
+                    cancel,
+                )?;
                 let stats = rattle_core::mesh_stats(&mesh)?;
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Meshing cancelled");
                 check_source()?;
                 Ok(Output::Mesh(Meshed {
                     mesh: Arc::new(mesh),

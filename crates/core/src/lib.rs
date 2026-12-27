@@ -64,6 +64,9 @@ pub struct MeshSettings {
     pub divisions: Option<[usize; 3]>,
     pub curvature_samples: usize,
     pub feature_angle_deg: f64,
+    /// Preserve the outlines of connected, exactly planar regions of an STL.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub split_stl_planes: bool,
     pub optimize: bool,
     pub max_nodes: usize,
 }
@@ -76,6 +79,7 @@ impl Default for MeshSettings {
             divisions: None,
             curvature_samples: 20,
             feature_angle_deg: 40.0,
+            split_stl_planes: false,
             optimize: true,
             max_nodes: MAX_NODES,
         }
@@ -268,7 +272,7 @@ pub use export::{write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binar
 pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use means::{field_means, FieldMeans};
-pub use mesh::{build_mesh, mesh_stats};
+pub use mesh::{build_mesh, build_mesh_cancellable, mesh_stats};
 pub use solve::solve;
 
 // Match the standalone Rattle entry point without compiling either kernel twice.

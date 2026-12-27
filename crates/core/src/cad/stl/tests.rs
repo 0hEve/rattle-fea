@@ -1,6 +1,10 @@
 use super::*;
 use std::path::Path;
 
+fn convert(file: File, scale: f64, output: File) -> Result<(f64, f64)> {
+    super::convert(file, scale, output, false)
+}
+
 // Two bottom triangles, a four-triangle roof and four rectangular sides.
 // The shell stays connected, consistently wound and watertight as the apex
 // moves through the bottom. Remeshing can erase this small penetration.
@@ -15,6 +19,31 @@ fn dented_box([w, h]: [f64; 2], apex: V3) -> Vec<[V3; 3]> {
         triangles.push([rim[i], top[j], top[i]]);
     }
     triangles
+}
+
+#[test]
+fn planar_cycles_require_exact_coplanarity_and_a_distinct_perimeter() {
+    let cuts = |height, drop: f64| {
+        let mut skin = Skin::default();
+        for mut tri in dented_box([4., 4.], [2., 2., height]) {
+            for [x, y, z] in &mut tri {
+                // Tilt one side towards the roof, then incline the whole part.
+                if *y == 0. && *z == 0. {
+                    *y = -1.;
+                    *z = 1. - drop;
+                }
+                *z += *x + *y;
+            }
+            skin.push(tri, 1.).unwrap();
+        }
+        check_shell(&skin.triangles, Some(&skin.nodes)).unwrap()
+    };
+    // Only the four-triangle roof has an interior vertex. The open quad
+    // strips on the other faces are left to ordinary crease detection.
+    assert_eq!(cuts(1., 0.125).len(), 4);
+    assert!(cuts(1.00001, 0.125).is_empty());
+    // An exact island on a rounded-off plane must not become a load target.
+    assert!(cuts(1., 0.000001).is_empty());
 }
 
 fn encode(triangles: &[[V3; 3]], binary: bool) -> File {
@@ -131,6 +160,26 @@ fn closed_example_skins_pass_without_gmsh() {
     }
 }
 
+#[test]
+fn curved_sphere_gets_no_extra_edges() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad/sphere.stl");
+    let skin = |split| {
+        let mut file = tempfile::tempfile().unwrap();
+        super::convert(
+            File::open(&path).unwrap(),
+            25.4,
+            file.try_clone().unwrap(),
+            split,
+        )
+        .unwrap();
+        file.rewind().unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    assert_eq!(skin(true), skin(false));
+}
+
 // Exercise the pair predicate independently of edge incidence. Changing
 // vertex order must not turn a crossing into a permitted shared feature.
 fn pair(a: [V3; 3], b: [V3; 3], illegal: bool) {
@@ -214,7 +263,7 @@ fn dense_subdivided_cube() {
             }
         }
         drop(skin.vertices);
-        check_shell(&skin.triangles).unwrap();
+        check_shell(&skin.triangles, None).unwrap();
         let time_check = |nodes: &[V3]| {
             let start = std::time::Instant::now();
             intersections::check_vertex_rings(nodes, &skin.triangles).unwrap();

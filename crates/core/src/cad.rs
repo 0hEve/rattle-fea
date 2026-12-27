@@ -6,7 +6,7 @@ mod stl;
 mod topology;
 mod units;
 
-use crate::{mesh, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
+use crate::{mesh, Cancel, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,6 +14,14 @@ use std::io::{BufRead, BufReader};
 
 /// Mesh one STEP solid or one closed, oriented STL shell in millimetres.
 pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
+    import_cancellable(geometry, settings, &Cancel::default())
+}
+
+pub(crate) fn import_cancellable(
+    geometry: &Geometry,
+    settings: &MeshSettings,
+    cancel: &Cancel,
+) -> Result<Mesh> {
     validate(settings)?;
     let (path, kind) = match geometry {
         Geometry::Step { path } => (path, "step"),
@@ -26,6 +34,10 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         }
         Geometry::Block { .. } => bail!("Use build_mesh for a block, not CAD import"),
     };
+    ensure!(
+        !settings.split_stl_planes || kind == "stl",
+        "split_stl_planes applies only to STL imports"
+    );
     let fields = sizing::fields(kind, settings)?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     ensure!(
@@ -54,19 +66,23 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         .tempdir()
         .context("Cannot create private CAD working directory")?;
     let work = dir.path();
+    mesh::check_cancel(cancel)?;
     // Never merge a supplied path as Gmsh source, even if it has a CAD suffix.
     let mut unit_warning = None;
     let source = if let Geometry::Stl { scale_to_mm, .. } = geometry {
         let skin = File::create(work.join("skin.msh"))?;
-        let (volume, area) = stl::convert(input, *scale_to_mm, skin)?;
+        let (volume, area) = stl::convert(input, *scale_to_mm, skin, settings.split_stl_planes)?;
         gmsh::Source::Stl { volume, area }
     } else {
         unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
         gmsh::Source::Step
     };
-    let (measures, warnings) = gmsh::run(work, source, settings, &fields)?;
+    mesh::check_cancel(cancel)?;
+    let (measures, warnings) = gmsh::run(work, source, settings, &fields, cancel)?;
+    mesh::check_cancel(cancel)?;
     let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
     let (mut mesh, ids, volume) = msh::read(file, settings.max_nodes, kind)?;
+    mesh::check_cancel(cancel)?;
     if let Some(warning) = unit_warning {
         mesh.warnings.insert(0, warning.into());
     }
@@ -95,7 +111,12 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
     }
     mesh.warnings.extend(warnings);
     if kind == "stl" {
-        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
+        let warning = if settings.split_stl_planes {
+            "STL is faceted. Sparse or noisy flat regions may remain joined. Verify the unit scale, patch areas and normals before applying loads."
+        } else {
+            "STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads."
+        };
+        mesh.warnings.push(warning.into());
     }
     Ok(mesh)
 }

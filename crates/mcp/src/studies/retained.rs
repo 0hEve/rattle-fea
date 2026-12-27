@@ -3,7 +3,7 @@ use super::*;
 
 fn fixture() -> Server {
     let study = Study::default();
-    let mut model = Model::build(&study, None).unwrap();
+    let mut model = Model::build(&study, None, &Call::default()).unwrap();
     Arc::get_mut(&mut model.mesh).unwrap().grid = None;
     let snapshot =
         Snapshot::prepare("s".into(), 1, study, Arc::new(model), None, &json!({})).unwrap();
@@ -113,6 +113,21 @@ fn clearing_the_setup_drops_the_operator_and_preserves_old_jobs() {
     );
     assert!(!retained(&s));
     assert_eq!(run(&mut s, 1, "original", 0), first);
+}
+
+#[test]
+fn cancelling_an_edit_keeps_the_committed_revision_and_its_setup() {
+    let mut s = fixture();
+    let first = run(&mut s, 1, "original", 1000);
+    let cancelled = Call::default();
+    cancelled.cancel_flag().store(true, Ordering::Relaxed);
+    let edit = json!({"study_id":"s","expected_revision":1,"mesh":{"divisions":[8,4,4]}});
+    let error = s.call("study_edit", &edit, &cancelled).err().unwrap().0;
+    assert_eq!(error["code"], "cancelled");
+    assert!(retained(&s));
+    assert_eq!(run(&mut s, 1, "original", 0), first);
+    load(&mut s);
+    assert!(retained(&s));
 }
 
 #[test]

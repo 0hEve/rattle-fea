@@ -64,19 +64,16 @@ impl Desktop {
         path: Option<PathBuf>,
         example: bool,
     ) -> Result<()> {
-        self.settings = study.mesh.clone();
-        self.geometry = study.geometry.clone();
-        self.doc = Document::new(study, title, path, self.doc.generation + 1);
-        self.doc.dirty = !example && self.doc.path.is_none();
+        let mut next = Document::new(study, title, path, self.doc.generation + 1);
+        next.dirty = !example && next.path.is_none();
+        self.doc.replace(next, example)?;
+        self.settings = self.doc.study.mesh.clone();
+        self.geometry = self.doc.study.geometry.clone();
         self.filter.clear();
         self.display = Display::default();
         self.viewport.reset();
         self.go(if example { Tab::Results } else { Tab::Study });
-        self.doc.start_mesh(if example {
-            OnMesh::Solve
-        } else {
-            OnMesh::Inspect
-        })
+        Ok(())
     }
 
     pub(super) fn open(&mut self, path: PathBuf) -> Result<()> {

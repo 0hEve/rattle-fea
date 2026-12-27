@@ -364,8 +364,8 @@ matrix and factors, including spare vector capacity. The worker releases
 larger operators and all block-grid operators before recovering stress.
 Starting a new solve for another study replaces the slot. Closing the owner,
 remeshing, changing locks or elastic constants, or clearing the setup discards
-it. Failed and cancelled solves leave it empty. A dry run or rejected edit
-leaves it alone.
+it. Failed and cancelled solves leave it empty. A dry run, rejected edit
+or cancelled remesh leaves the committed revision and its setup intact.
 
 ### Plot solver convergence
 
@@ -510,8 +510,11 @@ An unsupported version returns `-32022` with supported versions. The
 supports `2025-11-25` and `2025-06-18` via `initialize` followed by
 `notifications/initialized`. Both modes support `tools/list` and `tools/call`.
 A `progressToken` in `params._meta` opts a waiting request into solver
-progress notifications. `notifications/cancelled` stops the request reply.
-Use `job` with `cancel:true` to stop the background computation.
+progress notifications. Send `notifications/cancelled` with the original
+JSON-RPC ID in `params.requestId` to suppress the reply. During meshing,
+this also stops that request's Gmsh process and discards the candidate
+study or revision. You can send another request immediately. To stop a
+background solve that has already started, use `job` with `cancel:true`.
 
 [Tool results](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
 mirror `structuredContent` as JSON text. On `isError:true`, inspect
