@@ -112,9 +112,16 @@ Use a `.vtu` filename for either grid. You can request both formats from one
 solve by giving them distinct paths. For example, run
 `./target/release/rattle solve examples/beam.json --vtu-binary target/beam-fast.vtu`.
 The binary file appends raw little-endian arrays with UInt64 byte counts.
+Each `DataArray` offset points to its byte count. The blocks appear in
+reverse declaration order to avoid offset collisions when meshio converts
+the data to base64. Node and element order within each array stays the same.
 Both formats use Float64 for coordinates and results, Int64 for IDs,
 connectivity and offsets, and UInt8 for cell types. Choose ASCII for tools
 that require a plain XML document. Raw binary data needs a VTK-aware reader.
+
+For meshio 5.3.5, use Python 3.12 or choose ASCII. On Python 3.13.14 and
+3.13.17, meshio can raise a base64 padding error while reading raw binary
+arrays. This also occurred with a file written by VTK 9.7.3 on Python 3.13.14.
 
 CSV rows after the header are entirely numeric. All exports stream to disk
 with a fixed-size buffer and round-trip precision for floating-point values.
@@ -130,12 +137,15 @@ Label any exaggeration. Point data also includes `displacement_magnitude_mm`,
 Check force balance and mesh refinement before interpreting stress peaks.
 
 To compare the two encodings, build the release CLI and run
-`uv run --python 3.13 tools/validation/vtu.py --runs 3` from the repository root.
-The [reader check](../tools/validation/vtu.py) uses VTK 9.7.3 and NumPy 2.5.5
-to compare all 11 arrays on the beam and a mesh with four times as many
-divisions per axis. It reports file sizes and median writing times from the
-CLI's per-file staging messages. These exclude meshing, solving, publication
-and reading the results. Each run uses a temporary directory.
+`uv run --python 3.12 tools/validation/vtu.py --runs 3` from the repository root.
+The [reader check](../tools/validation/vtu.py) compares all 11 arrays in
+VTK 9.7.3 and checks that meshio 5.3.5 reads the same tetrahedra, coordinates
+and fields in both encodings. It uses NumPy 2.5.5 for exact comparisons.
+The cases include four small grids that previously failed in meshio, the
+example beam and a refined beam with four times as many divisions per axis.
+For both beams it reports file sizes and median writing times from the CLI's
+per-file staging messages. These exclude meshing, solving, publication and
+reading the results. Each run uses a temporary directory.
 
 ## Check the standalone Rattle solver
 

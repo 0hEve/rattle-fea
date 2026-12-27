@@ -131,7 +131,12 @@ fn binary_vtu_has_exact_offsets_lengths_types_and_values_for_every_array() {
     assert!(header.contains(r#"<Piece NumberOfPoints="5" NumberOfCells="2">"#));
     assert!(header.contains(r#"Scalars="displacement_magnitude_mm" Vectors="displacement_mm""#));
     assert!(header.contains(r#"Scalars="von_mises_mpa" Tensors="stress_mpa""#));
-    assert_eq!(header.matches("<DataArray ").count(), 11);
+    // Blocks are contiguous in reverse declaration order, so an offset
+    // rewritten by a reader cannot shadow an unread array earlier in the XML.
+    let mut declarations = header
+        .lines()
+        .filter(|line| line.starts_with("<DataArray "))
+        .rev();
     let data = &binary[start + marker.len()..];
     let mut offset = 0;
     for (name, kind, components) in [
@@ -146,10 +151,17 @@ fn binary_vtu_has_exact_offsets_lengths_types_and_values_for_every_array() {
         ("connectivity", "Int64", 1),
         ("offsets", "Int64", 1),
         ("types", "UInt8", 1),
-    ] {
-        assert!(header.contains(&format!(
-            r#"<DataArray type="{kind}" Name="{name}" NumberOfComponents="{components}" format="appended" offset="{offset}"/>"#
-        )), "{name}");
+    ]
+    .into_iter()
+    .rev()
+    {
+        assert_eq!(
+            declarations.next().unwrap(),
+            format!(
+                r#"<DataArray type="{kind}" Name="{name}" NumberOfComponents="{components}" format="appended" offset="{offset}"/>"#
+            ),
+            "{name}"
+        );
         let values = array(&ascii, name, components);
         let bytes = values.len() * if kind == "UInt8" { 1 } else { 8 };
         assert_eq!(
@@ -168,6 +180,7 @@ fn binary_vtu_has_exact_offsets_lengths_types_and_values_for_every_array() {
             offset += expected.len();
         }
     }
+    assert_eq!(declarations.next(), None);
     assert_eq!(&data[offset..], b"\n</AppendedData>\n</VTKFile>\n");
 }
 
