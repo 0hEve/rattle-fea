@@ -137,3 +137,14 @@ von Mises stress must each agree within `1e-7` of the field’s absolute
 reference peak. The script checks force and moment balance, strain energy
 and a solver residual of at most `1e-10`. This compares solvers on one mesh.
 The refinement test above measures discretization error.
+
+The same run checks nine [sections](sections.md) per load case, three
+along each coordinate axis. Two planes along each axis cross the bore.
+The third passes through material beyond the bore. SciPy computes the
+area of each cut polygon from the convex hull of its edge intersections.
+The script uses those areas to integrate the independent stress field
+and separately sums the applied forces and reactions at positive-side
+nodes. Each reported force component, including the signed difference
+between the two methods, must agree with its own reference within
+`1e-7` N. This tolerance checks the implementation. The two force
+estimates themselves can differ on a coarse mesh.

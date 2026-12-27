@@ -12,12 +12,14 @@ import math
 import os
 import shutil
 import tempfile
+from itertools import combinations
 from pathlib import Path
 from typing import NamedTuple
 
 import meshio
 import numpy as np
 from mcp import Client, StdioServerParameters
+from scipy.spatial import ConvexHull
 from skfem import Basis, ElementTetP1, ElementVector, LinearForm, MeshTet, asm, condense, solve
 from skfem.helpers import dot, sym_grad
 from skfem.models.elasticity import lame_parameters, linear_elasticity, linear_stress
@@ -29,6 +31,8 @@ BORE_AREA = math.pi * INNER**2 / 2
 CUT_AREA = math.pi * (OUTER**2 - INNER**2) / 4
 VOLUME = math.pi * (OUTER**3 - INNER**3) / 6
 TOLERANCE = 1e-10
+# Avoid planes coincident with mesh faces. Two cuts cross the bore, one is beyond it.
+CUTS = [(axis, at) for axis in "xyz" for at in (1.35789, 8.9812, 14.0123)]
 STEEL = {
     "name": "Reference steel", "young_mpa": 200000, "poisson": 0.3,
     "density_kg_m3": 7850, "yield_mpa": None,
@@ -112,7 +116,47 @@ def field_error(case, data, fields):
     return worst
 
 
-def verify(basis, vtu, case, summary):
+def section_weights(points, cells, axis, at):
+    """Measure each sliced polygon independently, without a triangle fan."""
+    k = "xyz".index(axis)
+    positive = points[:, k] > at
+    crossing = positive[cells]
+    weights = np.zeros(len(cells))
+    for cell in np.flatnonzero(crossing.any(axis=1) & ~crossing.all(axis=1)):
+        polygon = []
+        for a, b in combinations(cells[cell], 2):
+            if positive[a] != positive[b]:
+                t = (at - points[a, k]) / (points[b, k] - points[a, k])
+                polygon.append(np.delete((1 - t) * points[a] + t * points[b], k))
+        # In two dimensions Qhull calls the enclosed area "volume".
+        weights[cell] = ConvexHull(polygon).volume
+    return positive, weights
+
+
+def check_sections(sections, weights, net_forces, stress, vm):
+    worst = 0.0
+    for (axis, at), section in sections.items():
+        positive, area = weights[axis, at]
+        if section["element_count"] != np.count_nonzero(area):
+            raise ValueError(f"Incorrect number of elements on {axis} = {at} mm")
+        np.testing.assert_allclose(section["area_mm2"], area.sum(), rtol=1e-10)
+        mean = (area @ vm) / area.sum()
+        np.testing.assert_allclose(section["mean_von_mises_mpa"], mean, atol=1e-9, rtol=1e-8)
+        force = area @ stress[:, :, "xyz".index(axis)]
+        nodal = net_forces[positive].sum(axis=0)
+        for key, expected in (
+            ("resultant_n", force),
+            ("positive_side_nodal_n", nodal),
+            ("resultant_minus_nodal_n", force - nodal),
+        ):
+            np.testing.assert_allclose(
+                section[key], expected, atol=1e-7, rtol=0, err_msg=f"{key} at {axis} = {at} mm",
+            )
+            worst = max(worst, np.max(np.abs(section[key] - expected)))
+    return worst
+
+
+def verify(basis, vtu, case, summary, sections, weights):
     nodes = vtu.point_data
     cells = {name: data["tetra"] for name, data in vtu.cell_data_dict.items()}
     # All revisions must retain the first job's mesh and array ordering.
@@ -127,7 +171,8 @@ def verify(basis, vtu, case, summary):
     u = solve(*condense(stiffness, forces, D=fixed))
     displacement = u[basis.nodal_dofs].T
     reactions = (stiffness @ u - forces)[basis.nodal_dofs].T
-    check_balance(summary, vtu.points, forces[basis.nodal_dofs].T, reactions, 0.5 * (forces @ u))
+    applied = forces[basis.nodal_dofs].T
+    check_balance(summary, vtu.points, applied, reactions, 0.5 * (forces @ u))
 
     # Stress is constant in a linear tetrahedron. Use principal differences for von Mises.
     stress = linear_stress(*elastic)(sym_grad(basis.interpolate(u)))[:, :, :, 0].transpose(2, 0, 1)
@@ -142,9 +187,11 @@ def verify(basis, vtu, case, summary):
         "stress_mpa": stress.reshape(-1, 9),
         "von_mises_mpa": vm[:, None],
     })
+    cut_error = check_sections(sections, weights, applied + reactions, stress, vm)
     print(
         f"{case.name:10s} residual {summary['relative_residual']:.3e}  "
-        f"worst error / peak {max(node_error, cell_error):.3e}"
+        f"worst error / peak {max(node_error, cell_error):.3e}  "
+        f"max force error across {len(sections)} sections {cut_error:.3e} N"
     )
 
 
@@ -245,11 +292,19 @@ async def export_jobs(client: Client):
             history.append((case, await solve_case(call, ref, case)))
 
         # Read every field after the material edit so stale or overwritten jobs also fail.
+        sections = {}
         for case, job in history:
             if await call("job", job_id=job["job_id"]) != job:
                 raise ValueError(f"The retained {case.name} job changed")
             await call("write", job_id=job["job_id"], path=f"{case.name}.vtu", format="vtu")
-        return history
+            sections[case.name] = {}
+            for axis, at in CUTS:
+                section = await call("section", job_id=job["job_id"], axis=axis, at_mm=at)
+                for key in ("job_id", "study_id", "revision"):
+                    if section[key] != job[key]:
+                        raise ValueError(f"{case.name} section returned the wrong {key}")
+                sections[case.name][axis, at] = section
+        return history, sections
     finally:
         closed = await call("study_close", **ref)
         if not closed["closed"] or closed["study_id"] != ref["study_id"]:
@@ -271,7 +326,7 @@ async def main():
         )
         async with Client(server, read_timeout_seconds=120) as client:
             async with asyncio.timeout(300):
-                history = await export_jobs(client)
+                history, sections = await export_jobs(client)
 
         basis = None
         for case, job in history:
@@ -281,7 +336,11 @@ async def main():
                 tet = np.ascontiguousarray(vtu.cells_dict["tetra"].T)
                 mesh = MeshTet(points, tet, sort_t=False)
                 basis = Basis(mesh, ElementVector(ElementTetP1()))
-            verify(basis, vtu, case, job["summary"])
+                weights = {
+                    cut: section_weights(vtu.points, vtu.cells_dict["tetra"], *cut)
+                    for cut in CUTS
+                }
+            verify(basis, vtu, case, job["summary"], sections[case.name], weights)
 
 
 if __name__ == "__main__":
