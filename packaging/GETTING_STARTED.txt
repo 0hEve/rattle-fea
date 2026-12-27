@@ -4,6 +4,7 @@ Rattle FEA
 Extract the entire folder before you start. Open Rattle FEA.app on macOS,
 rattle-desktop.exe on Windows or ./rattle-desktop on Linux. Keep the examples
 folder together so each study can find its CAD file.
+See THIRD-PARTY-NOTICES.txt for Rust dependency and bundled font credits.
 
 Try a block without installing anything else
 -------------------------------------------
