@@ -18,6 +18,21 @@ von Mises stress of 10 MPa. Try examples/beam.json for a cantilever.
 The CLI prints the result as JSON. Run the same command with --help in
 place of the study path for export options.
 
+Standalone solver (when included)
+---------------------------------
+
+Run ./rattle-native or .\rattle-native.exe for the built-in axial check.
+Use --help for the plain-text mesh format. To solve a small trusted study,
+pipe a prepared deck from the CLI into the standalone solver.
+
+    macOS or Linux      ./rattle deck examples/bar.json | ./rattle-native --stdin
+    Windows PowerShell  .\rattle.exe deck examples\bar.json | .\rattle-native.exe --stdin
+
+This serial solver uses a preview compiler and has no formal proof. Use
+trusted inputs only. Linux needs AVX2. See RATTLE-NOTICES.txt for runtime
+credits. Use the accelerated desktop or rattle solve for large studies such
+as examples/axial-1m.json and the fine CAD examples.
+
 Import STEP and STL
 -------------------
 
@@ -32,9 +47,11 @@ Linux may need additional graphics libraries. For setup and troubleshooting,
 see https://github.com/0hEve/rattle-fea/blob/main/docs/install-gmsh.md
 
 Try examples/bar-step.json, examples/bar-stl.json, examples/plate.json or
-examples/bracket/bracket.json in place of examples/bar.json. Check the
-selected faces after changing a model or Gmsh version. Verify results
-before making engineering decisions.
+examples/bracket/bracket.json. Compare examples/plate-local.json with
+examples/plate-fine.json to see local and global refinement. The fine
+plate and examples/bracket/bracket-fine.json can use substantial memory.
+Check the selected faces after changing a model or Gmsh version. Verify
+results before making engineering decisions.
 
 Connect an agent
 ----------------
