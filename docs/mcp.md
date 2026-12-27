@@ -95,6 +95,7 @@ a face check or `results` for individual records.
 | `probe` | Find extrema, IDs and locations globally or on one face. |
 | `section` | [Cut through a solid](sections.md) to measure area, stress and integrated traction. |
 | `results` | Page nodes, elements, support reactions, boundary triangles or warnings. |
+| [`view`](#inspect-a-surface-or-result) | See the exterior, highlight a face or color a solved field in a PNG. |
 | `write` | Save a study or stream a completed job to VTU or CSV. |
 | `study_close` | Release a study, its jobs and request keys. Save first. |
 
@@ -164,6 +165,42 @@ The ring center `[0,-15,74]` is in the hole and matches zero faces. On curves,
 allow for the gap between the CAD surface and its flat triangles. On this
 mesh, `"point_mm":[13,0,74],"tolerance_mm":0.1` picks the bore wall (`step:38`).
 Recheck the selection after remeshing.
+
+### Inspect a surface or result
+
+Call `view` when a picture helps. It renders the exterior mesh in memory,
+without a display, network access or file writes. Use the current study ID
+and revision for geometry, or a successful job ID and field for results.
+
+| What to inspect | Arguments |
+| --- | --- |
+| Undeformed geometry | `{"study_id":"STUDY","expected_revision":1}` |
+| Bracket ring selected above | `{"study_id":"STUDY","expected_revision":1,"face":"step:36","direction":"y-"}` |
+| Raw von Mises stress | `{"job_id":"JOB","field":"von_mises_mpa"}` |
+| Displacement magnitude with motion enlarged 20 times | `{"job_id":"JOB","field":"displacement_mm","deformation_scale":20}` |
+
+`direction` places the camera at `iso` (default, +X −Y +Z), `x+`, `x-`,
+`y+`, `y-`, `z+` or `z-`, looking toward the part. For example, use `z+`
+to look through the drilled plate. Only visible portions of the chosen
+face turn orange. If `face_visible` is false, try another direction.
+Confirm the ID, normal and area with `faces` before applying a load.
+
+The job keeps its solved mesh and revision after edits. Stress uses the
+owning tetrahedron's constant value in MPa. Displacement interpolates nodal
+magnitudes in mm. `range` gives the full solution's [minimum, maximum],
+including hidden values. The blue-to-red `legend_range` extends to zero for
+nearly uniform fields to avoid exaggerating numerical noise. Use `probe`
+for exact values and locations. `deformation_scale` changes the displayed
+positions only. Use 0 for undeformed (default), 1 for true motion, or a
+factor up to 1,000,000. Large factors can fold the displayed surface.
+
+The first content block mirrors the metadata as JSON text, including
+IDs, revision, field, direction, deformation scale, pixel dimensions and
+`mm_per_pixel` in the projection plane. The second is an MCP `image` block
+with `mimeType` of `image/png` and base64 `data`. Only this block carries the
+PNG (at most 800 × 704 pixels and 512 KiB before base64). The 32 KiB text
+limit still applies. For `invalid_view` or `view_limit`, try a different
+direction, smaller deformation or coarser mesh. Errors carry no image.
 
 ### Apply a checked batch
 
@@ -372,3 +409,14 @@ The first command launches real stdio processes for both protocol versions,
 including retries, cancellation, numeric checks and file safety. The bar and
 bracket tests require Gmsh. The final opt-in checks solve a million-node block
 and check bounded pages at both ends of the result tables.
+
+The optional [SDK image check](../crates/mcp/tests/sdk_view.py) exercises
+both auto and legacy mode. With `--million` it reports five round trips per
+view after solving, including stdio and SDK handling. The Rust image tests
+decode the PNGs and check pixels. The ignored plate test needs Gmsh.
+
+```sh
+uv run crates/mcp/tests/sdk_view.py target/release/rattle-mcp
+uv run crates/mcp/tests/sdk_view.py target/release/rattle-mcp --million
+cargo test --locked -p rattle-mcp --test view -- --include-ignored
+```

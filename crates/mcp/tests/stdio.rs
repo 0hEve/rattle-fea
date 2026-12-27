@@ -22,7 +22,7 @@ fn modern_discovery_inline_requests_and_legacy_handshake() {
     assert!(result["ttlMs"].is_number() && result["cacheScope"] == "public");
     let list = c.rpc("tools/list", json!({"_meta":meta()}));
     let tools = &list["result"]["tools"];
-    assert_eq!(tools.as_array().unwrap().len(), 12);
+    assert_eq!(tools.as_array().unwrap().len(), 13);
     for tool in tools.as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["outputSchema"]["type"], "object");

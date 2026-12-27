@@ -496,6 +496,11 @@ fn progress_and_cancellation_use_job_ids_without_leaking_partial_data() {
         json!({"job_id":job["job_id"],"table":"elements"}),
         "result_unavailable",
     );
+    c.error(
+        "view",
+        json!({"job_id":job["job_id"],"field":"von_mises_mpa"}),
+        "result_unavailable",
+    );
 }
 
 #[test]
@@ -509,6 +514,14 @@ fn solver_failure_is_actionable_and_replayed_by_key() {
     assert!(failure["job_id"].is_string() && failure["study_id"].is_string());
     let again = c.error("study_open", args, "solve_failed");
     assert_eq!(again, failure);
+    assert_eq!(
+        c.error(
+            "view",
+            json!({"job_id":failure["job_id"],"field":"displacement_mm"}),
+            "solve_failed"
+        ),
+        failure
+    );
     assert_eq!(
         c.error("job", json!({"request_key":"limited"}), "solve_failed"),
         failure

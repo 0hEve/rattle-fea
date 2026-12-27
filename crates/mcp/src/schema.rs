@@ -103,6 +103,14 @@ fn output(name: &str, required: &[&str]) -> Value {
         "study_edit" => keys.extend(["dry_run", "changed"]),
         "probe" => keys.extend(["study_id", "field", "face", "table", "count", "resultant_n"]),
         "results" => keys.extend(["study_id", "table", "face"]),
+        "view" => keys.extend([
+            "job_id",
+            "face",
+            "face_visible",
+            "unit",
+            "range",
+            "legend_range",
+        ]),
         "write" => keys.extend(["study_id", "revision", "job_id"]),
         _ => (),
     }
@@ -110,7 +118,7 @@ fn output(name: &str, required: &[&str]) -> Value {
         fields[key] = match key {
             "revision" | "total" | "bytes" | "count" | "offset" | "iteration" | "face_count"
             | "constraint_count" | "load_count" | "warning_count" | "element_count"
-            | "triangle_count" => {
+            | "triangle_count" | "width_px" | "height_px" | "facets" => {
                 json!({"type":"integer","minimum":0})
             }
             "axis" => choice(&["x", "y", "z"]),
@@ -123,12 +131,14 @@ fn output(name: &str, required: &[&str]) -> Value {
             "rows" | "materials" | "constraints" | "loads" | "warnings" => json!({"type":"array"}),
             "mesh" | "min" | "max" | "material" | "summary" | "mesh_settings" | "solver"
             | "geometry" => json!({"type":"object"}),
-            "closed" | "dry_run" | "changed" | "ready" | "warnings_truncated" => {
+            "closed" | "dry_run" | "changed" | "ready" | "warnings_truncated" | "face_visible" => {
                 json!({"type":"boolean"})
             }
             "state" => choice(&["running", "cancelling", "succeeded", "cancelled"]),
             "applied_n" => json!({"type":["array","null"]}),
             "resultant_n" | "normal" => array(json!({"type":"number"}), 3, 3),
+            "range" | "legend_range" => array(json!({"type":"number"}), 2, 2),
+            "deformation_scale" | "mm_per_pixel" => json!({"type":"number","minimum":0}),
             "relative_residual" => json!({"type":["number","null"]}),
             "next_offset" => json!({"type":["integer","null"]}),
             _ => json!({"type":"string"}),
@@ -243,6 +253,11 @@ fn definitions() -> Vec<Value> {
         tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa), and integrated traction (N) for the positive normal. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
             object(json!({"job_id":id,"axis":choice(&["x","y","z"]),"at_mm":number}), &["job_id","axis","at_mm"]),
             &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n"],true),
+        tool("view","Return a PNG of exterior facets. Use study_id + expected_revision to inspect geometry and optionally highlight one face, or job_id + field for a solved contour. Direction is the camera position (default iso). Deformation scale defaults to 0, 1 is true scale. Range covers the full solution.",
+            object(extend(json!({"face":id,"job_id":id,"field":choice(&["von_mises_mpa","displacement_mm"]),
+                "direction":choice(&["iso","x+","x-","y+","y-","z+","z-"]),
+                "deformation_scale":{"type":"number","minimum":0,"maximum":1e6}}),&study), &[]),
+            &["study_id","revision","field","direction","deformation_scale","facets","width_px","height_px","mm_per_pixel"],true),
         tool("write","Save core study_json by study_id + expected_revision. Export vtu, nodes_csv or elements_csv by job_id. Requires a workspace path with matching extension. Existing files require overwrite:true.",
             object(extend(json!({"path":path,"format":choice(&["study_json","vtu","nodes_csv","elements_csv"]),
                 "job_id":id,"overwrite":boolean}),&study), &["path","format"]), &["format","path","bytes"],false),
