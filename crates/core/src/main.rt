@@ -139,7 +139,104 @@ fn real(token: Option<&str>) -> Result<f64, &'static str> {
     Ok(value)
 }
 
-fn solve_input() -> Result<(), &'static str> {
+// Neumaier summation keeps small contributions even when large forces cancel.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    value: f64,
+    correction: f64,
+}
+
+impl Sum {
+    fn add(&mut self, x: f64) {
+        let next = self.value + x;
+        self.correction += if self.value.abs() >= x.abs() {
+            (self.value - next) + x
+        } else {
+            (x - next) + self.value
+        };
+        self.value = next;
+    }
+
+    fn total(self) -> f64 {
+        self.value + self.correction
+    }
+}
+
+fn write_summary(
+    iterations: usize,
+    relative: f64,
+    forces: &[kernel::V3],
+    u: &[kernel::V3],
+    reactions: &[kernel::V3],
+    stresses: &[kernel::Tensor],
+) -> Result<(), &'static str> {
+    let mut applied = [Sum::default(); 3];
+    let mut reaction = [Sum::default(); 3];
+    let mut work = Sum::default();
+    let mut max_displacement = 0.0;
+    let mut node = 0;
+    for i in 0..u.len() {
+        let x = u[i];
+        let magnitude = x[0].hypot(x[1]).hypot(x[2]);
+        if !magnitude.is_finite() {
+            return Err("nonfinite displacement magnitude");
+        }
+        if magnitude > max_displacement {
+            max_displacement = magnitude;
+            node = i;
+        }
+        for k in 0..3 {
+            applied[k].add(forces[i][k]);
+            reaction[k].add(reactions[i][k]);
+            work.add(forces[i][k] * x[k]);
+        }
+    }
+    let mut max_vm = 0.0;
+    let mut element = 0;
+    for e in 0..stresses.len() {
+        let vm = kernel::von_mises(stresses[e]);
+        if !vm.is_finite() {
+            return Err("nonfinite von Mises stress");
+        }
+        if vm > max_vm {
+            max_vm = vm;
+            element = e;
+        }
+    }
+    let applied = applied.map(|s| s.total());
+    let reaction = reaction.map(|s| s.total());
+    let mut imbalance = [0.0; 3];
+    for k in 0..3 {
+        imbalance[k] = applied[k] + reaction[k];
+        if !imbalance[k].is_finite() {
+            return Err("nonfinite force resultant");
+        }
+    }
+    // The deck prescribes zero displacement on every restrained component.
+    let energy = 0.5 * work.total();
+    if !relative.is_finite() || !energy.is_finite() || energy <= 0.0 {
+        return Err("invalid residual or strain energy");
+    }
+    let [fx, fy, fz] = applied;
+    let [rx, ry, rz] = reaction;
+    let [ix, iy, iz] = imbalance;
+    let mut out = BufWriter::new(std::io::stdout());
+    writeln!(
+        out,
+        "{{\"mesh\":{{\"nodes\":{},\"elements\":{}}},\
+        \"summary\":{{\"iterations\":{iterations},\"relative_residual\":{relative:e},\
+        \"max_displacement_mm\":{max_displacement:e},\"max_displacement_node\":{node},\
+        \"max_von_mises_mpa\":{max_vm:e},\"max_von_mises_element\":{element},\
+        \"applied_n\":[{fx:e},{fy:e},{fz:e}],\"reaction_n\":[{rx:e},{ry:e},{rz:e}],\
+        \"imbalance_n\":[{ix:e},{iy:e},{iz:e}],\"strain_energy_n_mm\":{energy:e}}}}}",
+        u.len(),
+        stresses.len()
+    )
+    .map_err(|_| "cannot write summary")?;
+    out.flush().map_err(|_| "cannot flush results")
+}
+
+fn solve_input(summary: bool) -> Result<(), &'static str> {
     let mut input = BufReader::new(std::io::stdin());
     let mut line = String::new();
     record(&mut input, &mut line)?;
@@ -219,6 +316,9 @@ fn solve_input() -> Result<(), &'static str> {
         );
         return Err("solver failed (1 iteration limit, 2 breakdown, 3 cancelled)");
     }
+    if summary {
+        return write_summary(iteration, relative, &forces, &u, &reactions, &stresses);
+    }
     let mut out = BufWriter::new(std::io::stdout());
     writeln!(out, "solution {} {}", iteration, relative).map_err(|_| "cannot write result")?;
     for i in 0..n {
@@ -255,20 +355,23 @@ fn main() -> u8 {
     let result = if args.len() == 1 {
         bar()
     } else if args.len() == 2 && args[1] == "--stdin" {
-        solve_input()
+        solve_input(false)
+    } else if args.len() == 3 && args[1] == "--stdin" && args[2] == "--summary" {
+        solve_input(true)
     } else if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
         println!("No arguments: run the axial bar check. --stdin: solve one prepared Tet4 solid.");
+        println!("--stdin --summary: print one JSON line with counts, convergence, peaks, forces and strain energy (N mm).");
         println!("Whitespace-separated fields, one record per line, zero-based indices, EOF after last tet.");
         println!("Header: node_count tet_count E_MPa nu relative_tolerance max_iterations");
         println!("Each node: x_mm y_mm z_mm lock_x lock_y lock_z fx_N fy_N fz_N (1 fixed, 0 free)");
         println!("Each tet: i j k l (positive signed volume). Apply a nonzero force on a free direction.");
-        println!("Output in mm, N and MPa");
+        println!("Full --stdin output in mm, N and MPa");
         println!("solution iterations relative_residual");
         println!("node index ux uy uz rx ry rz");
         println!("tet index xx yy zz xy yz zx von_mises");
         Ok(())
     } else {
-        Err("expected no arguments, --stdin or --help")
+        Err("expected no arguments, --stdin [--summary] or --help")
     };
     match result {
         Ok(()) => 0,
