@@ -174,6 +174,11 @@ fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_change
     assert_ne!(typed, second);
     assert_eq!(ui.viewport.section.state.as_ref().unwrap().at, 52.375);
     assert_eq!(ui.display().section.element_count, 96);
+    assert!(ui
+        .frame(vec![])
+        .shapes
+        .iter()
+        .any(|s| { matches!(&s.shape, Shape::Text(t) if t.galley.text() == "52.375 mm") }));
     ui.solution = Some(solve(&ui.mesh, &ui.study, &Cancel::new(false), &|_, _| {}).unwrap());
     ui.generation += 1;
     ui.frame(vec![]);

@@ -5,7 +5,7 @@ use eframe::egui::{
     TextureOptions, Ui,
 };
 use rattle_core::{
-    section::{cut, Axis, Section, Triangle},
+    section::{cut, Axis, Section, Stress, Triangle},
     von_mises, Solution, V3,
 };
 
@@ -78,6 +78,11 @@ fn middle(lo: f64, hi: f64) -> f64 {
     }
 }
 
+fn point_label(id: usize, xyz: V3) -> String {
+    let [x, y, z] = xyz.map(number);
+    format!("Element {id}\nX {x}   Y {y}   Z {z} mm")
+}
+
 impl State {
     fn new(scene: &Scene<'_>) -> Self {
         let mut lo = [f64::INFINITY; 3];
@@ -100,7 +105,7 @@ impl State {
 
     fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>) {
         let before = (self.axis, self.at);
-        ui.horizontal(|ui| {
+        let slider = ui.horizontal(|ui| {
             ui.label("Plane");
             for axis in [Axis::X, Axis::Y, Axis::Z] {
                 ui.selectable_value(&mut self.axis, axis, AXES[axis.index()]);
@@ -123,12 +128,16 @@ impl State {
                             .filter(|x| x.is_finite())
                     }),
             )
-            .on_hover_text(
-                "Drag to move the plane or click the value to enter a coordinate in mm.",
-            );
+            .on_hover_text("Drag to move the plane or click the value to enter a coordinate in mm.")
         });
         if before != (self.axis, self.at) {
             self.cached = None;
+        }
+        // Keep the slider responsive on a multi-million-element mesh. Never
+        // show an old result under a different coordinate while it moves.
+        if self.cached.is_none() && scene.mesh.tets.len() >= 1_000_000 && slider.inner.dragged() {
+            ui.centered_and_justified(|ui| ui.label("Release to inspect this section."));
+            return;
         }
         let axis = self.axis;
         let at = self.at;
@@ -344,12 +353,7 @@ impl Display {
             .hover_pos()
             .and_then(|pos| self.samples.sample(pos, image, at))
         {
-            let mut label = format!(
-                "Element {id}\nX {}   Y {}   Z {} mm",
-                number(xyz[0]),
-                number(xyz[1]),
-                number(xyz[2])
-            );
+            let mut label = point_label(id, xyz);
             if let Some(s) = solution {
                 label.push_str(&format!(
                     "\nRaw von Mises  {} MPa",
@@ -361,54 +365,55 @@ impl Display {
                 .on_hover_text_at_pointer(label);
         }
         if let Some(stress) = &summary.stress {
-            ui.horizontal(|ui| {
-                ui.strong("Raw von Mises (MPa)");
-                let peak = stress.max.von_mises_mpa;
-                if peak > 0. {
-                    ui.label("0");
-                    let (bar, _) = ui.allocate_exact_size(
-                        vec2((ui.available_width() - 84.).max(55.), 10.),
-                        Sense::hover(),
-                    );
-                    let mut mesh = egui::Mesh::default();
-                    for (i, &color) in SCALE.iter().enumerate() {
-                        let x = bar.left() + bar.width() * i as f32 / (SCALE.len() - 1) as f32;
-                        mesh.colored_vertex(pos2(x, bar.top()), color);
-                        mesh.colored_vertex(pos2(x, bar.bottom()), color);
-                        let k = 2 * i as u32;
-                        if k > 0 {
-                            mesh.add_triangle(k - 2, k - 1, k);
-                            mesh.add_triangle(k, k - 1, k + 1);
-                        }
-                    }
-                    ui.painter().add(mesh);
-                } else {
-                    ui.colored_label(SCALE[0], "■");
-                }
-                ui.label(number(peak));
-            });
-            ui.horizontal(|ui| {
-                ui.label(format!("Min  {}", number(stress.min.von_mises_mpa)))
-                    .on_hover_text(format!(
-                        "Element {} at {:?} mm",
-                        stress.min.element_id, stress.min.xyz_mm
-                    ));
-                ui.label(format!(
-                    "·  Area mean  {}",
-                    number(stress.mean_von_mises_mpa)
-                ));
-                ui.label(format!("·  Max  {}", number(stress.max.von_mises_mpa)))
-                    .on_hover_text(format!(
-                        "Element {} at {:?} mm",
-                        stress.max.element_id, stress.max.xyz_mm
-                    ));
-            });
-            ui.label(format!("Force on +{axis:?}   ({}) N", stress.resultant_n.map(number).join(", ")))
-                .on_hover_text("Integrated raw traction in X, Y, Z order. Check mesh refinement before interpreting this estimate.");
+            legend(ui, stress, axis);
         } else {
             ui.weak("Element boundaries  ·  Solve to see raw von Mises stress.");
         }
     }
+}
+
+fn legend(ui: &mut Ui, stress: &Stress, axis: Axis) {
+    ui.horizontal(|ui| {
+        ui.strong("Raw von Mises (MPa)");
+        let peak = stress.max.von_mises_mpa;
+        if peak > 0. {
+            ui.label("0");
+            let (bar, _) = ui.allocate_exact_size(
+                vec2((ui.available_width() - 84.).max(55.), 10.),
+                Sense::hover(),
+            );
+            let mut mesh = egui::Mesh::default();
+            for (i, &color) in SCALE.iter().enumerate() {
+                let x = bar.left() + bar.width() * i as f32 / (SCALE.len() - 1) as f32;
+                mesh.colored_vertex(pos2(x, bar.top()), color);
+                mesh.colored_vertex(pos2(x, bar.bottom()), color);
+                let k = 2 * i as u32;
+                if k > 0 {
+                    mesh.add_triangle(k - 2, k - 1, k);
+                    mesh.add_triangle(k, k - 1, k + 1);
+                }
+            }
+            ui.painter().add(mesh);
+        } else {
+            ui.colored_label(SCALE[0], "■");
+        }
+        ui.label(number(peak));
+    });
+    ui.horizontal(|ui| {
+        ui.label(format!("Min  {}", number(stress.min.von_mises_mpa)))
+            .on_hover_text(point_label(stress.min.element_id, stress.min.xyz_mm));
+        ui.label(format!(
+            "·  Area mean  {}",
+            number(stress.mean_von_mises_mpa)
+        ));
+        ui.label(format!("·  Max  {}", number(stress.max.von_mises_mpa)))
+            .on_hover_text(point_label(stress.max.element_id, stress.max.xyz_mm));
+    });
+    let force = stress.resultant_n.map(number).join(", ");
+    ui.label(format!("Cut force (+{axis:?} normal)   ({force}) N"))
+        .on_hover_text(
+            "Integrated raw traction in X, Y, Z order. Check mesh refinement before interpreting this estimate.",
+        );
 }
 
 #[cfg(test)]

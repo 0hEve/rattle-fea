@@ -5,6 +5,8 @@ In the bottom viewport toolbar, open the orientation menu next to **Fit**
 (initially **Home**) and choose **Section inspector**. The window can be
 moved and resized. Drag the slider or click its value to enter a coordinate
 in mm. Changing axes starts at the middle of the part.
+On meshes with one million or more tetrahedra, release the slider to update
+the cut.
 
 * **Z = 3 mm** shows the plate in plan, including the open bore. Its ideal
   area is `40 × 24 − π × 4² ≈ 909.73 mm²`.

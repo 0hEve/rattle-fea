@@ -87,6 +87,10 @@ pub fn cut(
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for node in &mesh.nodes {
+        ensure!(
+            node[k].is_finite(),
+            "non-finite mesh coordinate along {axis:?}"
+        );
         lo = lo.min(node[k]);
         hi = hi.max(node[k]);
     }
@@ -116,25 +120,7 @@ pub fn cut(
             continue;
         }
 
-        // A 1:3 split crosses three edges. A 2:2 split gives a quadrilateral
-        // in row-major order (low × high). Swap the last pair to walk its rim.
-        let mut points = [[0.; 3]; 4];
-        let mut count = 0;
-        for i in 0..4 {
-            if !above[i] {
-                for j in 0..4 {
-                    if above[j] {
-                        let a = mesh.nodes[tet[i] as usize];
-                        let b = mesh.nodes[tet[j] as usize];
-                        points[count] = crossing(a, b, k, at_mm);
-                        count += 1;
-                    }
-                }
-            }
-        }
-        if count == 4 {
-            points.swap(2, 3);
-        }
+        let (points, count) = polygon(mesh.vertices(tet), above, k, at_mm);
         let mut first = true;
         let mut value = None;
         for i in 2..count {
@@ -214,6 +200,28 @@ pub fn cut(
             resultant_n,
         }),
     })
+}
+
+// A 1:3 split crosses three edges. A 2:2 split gives a quadrilateral
+// in row-major order (low × high). Swap the last pair to walk its rim.
+fn polygon(vertices: [V3; 4], above: [bool; 4], k: usize, at: f64) -> ([V3; 4], usize) {
+    let mut points = [[0.; 3]; 4];
+    let mut count = 0;
+    for i in 0..4 {
+        if above[i] {
+            continue;
+        }
+        for j in 0..4 {
+            if above[j] {
+                points[count] = crossing(vertices[i], vertices[j], k, at);
+                count += 1;
+            }
+        }
+    }
+    if count == 4 {
+        points.swap(2, 3);
+    }
+    (points, count)
 }
 
 // Interpolate from the nearer endpoint for accuracy. The order is independent
