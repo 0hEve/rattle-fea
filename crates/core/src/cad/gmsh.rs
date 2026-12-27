@@ -1,0 +1,247 @@
+use crate::MeshSettings;
+use anyhow::{bail, ensure, Context, Result};
+use std::env;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Step,
+    Stl { volume: f64, area: f64 },
+}
+
+fn executable(path: &Path) -> bool {
+    if !path.is_absolute() || !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(windows)]
+    {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    }
+}
+
+fn absolute_env(key: &str) -> Option<PathBuf> {
+    env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+fn sdk_bin() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return Some(absolute_env("HOME")?.join("Library/Application Support/Rattle FEA/gmsh/bin"));
+    #[cfg(windows)]
+    return Some(absolute_env("LOCALAPPDATA")?.join("Rattle FEA/gmsh/bin"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let data = absolute_env("XDG_DATA_HOME")
+            .or_else(|| Some(absolute_env("HOME")?.join(".local/share")))?;
+        Some(data.join("rattle-fea/gmsh/bin"))
+    }
+}
+
+fn locate() -> Result<PathBuf> {
+    if let Some(path) = env::var_os("RATTLE_GMSH") {
+        let path = PathBuf::from(path);
+        ensure!(
+            executable(&path),
+            "RATTLE_GMSH must be an absolute path to the executable Gmsh CLI"
+        );
+        return Ok(path);
+    }
+    let name = if cfg!(windows) { "gmsh.exe" } else { "gmsh" };
+    let mut candidates: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(name))
+        .collect();
+    if let Some(dir) = sdk_bin() {
+        candidates.push(dir.join(name));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let app = "Applications/Gmsh.app/Contents/MacOS/gmsh";
+        candidates.push(Path::new("/").join(app));
+        if let Some(home) = absolute_env("HOME") {
+            candidates.push(home.join(app));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        candidates.push(exe.with_file_name(name));
+    }
+    candidates.into_iter().find(|p| executable(p)).context(
+        "Gmsh CLI not found. Install Gmsh from gmsh.info and add it to PATH or set RATTLE_GMSH to its absolute executable path",
+    )
+}
+
+fn script(source: Source, settings: &MeshSettings, split: bool) -> String {
+    let shape = match source {
+        Source::Step => r#"SetFactory("OpenCASCADE");
+Geometry.OCCTargetUnit = "MM";
+Geometry.OCCImportLabels = 0;
+imported() = ShapeFromFile("part.step");
+volumes() = Volume{:};
+If (#volumes() != 1)
+  Error("STEP requires exactly one solid volume, found %g. Export a single closed solid.", #volumes());
+EndIf
+surfaces() = Surface{:};
+shell() = Boundary{Volume{volumes()};};
+If (#shell() != #surfaces())
+  Error("STEP contains extra surfaces. Export one closed solid without separate sheets.");
+EndIf
+volume = Mass Volume{volumes(0)};
+area = 0;
+For i In {0:#surfaces()-1}
+  area += Mass Surface{surfaces(i)};
+EndFor"#.to_string(),
+        Source::Stl { volume, area } => format!(r#"volume = {volume:e};
+area = {area:e};
+Merge "skin.msh";
+ClassifySurfaces{{{:e} * Pi / 180, 1, {}, Pi}};
+CreateGeometry;
+Surface Loop(1) = Surface{{:}};
+Volume(1) = {{1}};"#, settings.feature_angle_deg, u8::from(split)),
+    };
+    // Reject grossly oversized requests before allocating a fine surface mesh.
+    // The exact limit is also enforced after each stage and by the MSH reader.
+    format!(
+        r#"General.AbortOnError = 4;
+{shape}
+h = {size:e};
+limit = {limit};
+If (volume <= 0 || area <= 0)
+  Error("Expected one closed solid with positive volume and surface area");
+EndIf
+If (volume > 4 * limit * h^3 || area > 8 * limit * h^2)
+  Error("Requested size is too fine for max_nodes=%g. Increase size_mm or check the units.", limit);
+EndIf
+Mesh.MeshSizeMax = h;
+Mesh.MeshSizeMin = {min:e};
+Mesh.MeshSizeFromCurvature = {curvature};
+Mesh.Optimize = {optimize};
+Mesh.Algorithm3D = 10;
+Mesh.MaxNumThreads3D = {threads};
+Mesh.ElementOrder = 1;
+Mesh.Reproducible = 1;
+Mesh.Renumber = 1;
+Mesh.SaveAll = 1;
+Mesh 2;
+If (Mesh.NbNodes > limit)
+  Error("Surface mesh exceeds max_nodes=%g. Increase size_mm or min_size_mm.", limit);
+EndIf
+Mesh 3;
+If (Mesh.NbNodes > limit)
+  Error("Volume mesh has %g nodes, exceeds max_nodes=%g. Increase size_mm or min_size_mm.", Mesh.NbNodes, limit);
+EndIf
+Save "solid.msh";
+"#,
+        size = settings.size_mm,
+        min = settings.min_size_mm.unwrap_or(0.),
+        limit = settings.max_nodes,
+        curvature = settings.curvature_samples,
+        optimize = u8::from(settings.optimize),
+        threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8),
+    )
+}
+
+fn execute(gmsh: &Path, work: &Path, geo: String) -> Result<(ExitStatus, String)> {
+    fs::write(work.join("mesh.geo"), geo)?;
+    let log = File::create(work.join("gmsh.log"))?;
+    let mut command = Command::new(gmsh);
+    command
+        .current_dir(work)
+        .args([
+            "-nopopup",
+            "-parse_and_exit",
+            "-format",
+            "msh2",
+            "-bin",
+            "-v",
+            "2",
+            "mesh.geo",
+        ])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // Keep user startup options, GUI state and temporary files out of this job.
+    for key in [
+        "GMSH_HOME",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+    ] {
+        command.env(key, work);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .spawn()
+        .context("Could not start Gmsh. Check RATTLE_GMSH and the native installation")?;
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(600) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Gmsh meshing timed out after 10 minutes. Check the solid and try a coarser size_mm");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut bytes = Vec::new();
+    File::open(work.join("gmsh.log"))?
+        .take(8192)
+        .read_to_end(&mut bytes)?;
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+pub(super) fn run(work: &Path, source: Source, settings: &MeshSettings) -> Result<Vec<String>> {
+    let kind = match source {
+        Source::Step => "STEP",
+        Source::Stl { .. } => "STL",
+    };
+    let gmsh = locate()?;
+    let (mut status, mut diagnostics) = execute(&gmsh, work, script(source, settings, false))?;
+    let mut warnings = Vec::new();
+    // Splitting every patch can divide even rectangular end faces in Gmsh 4.
+    // Retry only when a smooth patch (e.g. a sphere) needs multiple charts.
+    if !status.success()
+        && matches!(source, Source::Stl { .. })
+        && diagnostics.to_ascii_lowercase().contains("parametriz")
+    {
+        (status, diagnostics) = execute(&gmsh, work, script(source, settings, true))?;
+        warnings.push(
+            "Gmsh had to split curved STL patches. Inspect all face IDs before applying loads."
+                .into(),
+        );
+    }
+    ensure!(
+        status.success() && !diagnostics.lines().any(|l| l.starts_with("Error") || l.contains("ERR StepFile")),
+        "Gmsh {kind} import failed ({status}). Check for one watertight solid, intersecting faces or very small features. {}",
+        diagnostics.trim()
+    );
+    warnings.extend(
+        diagnostics
+            .lines()
+            .filter(|l| l.starts_with("Warning"))
+            .map(str::to_owned),
+    );
+    Ok(warnings)
+}
