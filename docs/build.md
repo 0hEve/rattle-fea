@@ -202,6 +202,7 @@ CAD without the preview compiler.
 python -I tools/test_install_gmsh.py
 cargo test --locked -p rattle-core --test cad -- --ignored
 cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
+cargo test --locked -p rattle-mcp -- --ignored --skip million_node --test-threads=1
 python packaging/package.py --check-cad --with-rattle
 ```
 
@@ -215,9 +216,10 @@ Before uploading, the packager extracts the archive and runs each program.
   use process exit codes so they also work with the Windows GUI executable.
 - The CLI solves `examples/bar.json`. CI adds `--check-cad` to solve the
   packaged STEP and STL bars too.
-- The packager launches `rattle-mcp` with the extracted examples directory
-  as its root. It sends `study_open` and `job` over JSON-RPC on standard
-  input and checks the completed bar solution from the same job.
+- The packager runs `rattle-mcp --print-config --root examples`, verifies
+  both absolute paths and uses that configuration from a different working
+  directory. It checks tool discovery, point selection and weighted mean
+  parameters, then solves the bar over stdio and checks the final trace sample.
 - With `--with-rattle`, the extracted solver must pass the built-in axial bar
   and [mixed-load mesh and invalid input checks](rattle-foundation.md#build-and-test).
 
