@@ -179,7 +179,12 @@ impl Desktop {
                         let export = command(ui, Icon::Export, "Export", narrow, false)
                             .on_hover_text("Export current results");
                         Popup::menu(&export).show(|ui| {
-                            for kind in [Export::Nodes, Export::Elements, Export::Vtu] {
+                            for kind in [
+                                Export::Nodes,
+                                Export::Elements,
+                                Export::Vtu,
+                                Export::VtuBinary,
+                            ] {
                                 if ui
                                     .button(format!("{}  .{}", kind.name(), kind.extension()))
                                     .clicked()

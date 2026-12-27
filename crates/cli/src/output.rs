@@ -1,7 +1,8 @@
 //! Check every requested destination before meshing. Publish only complete files.
 use anyhow::{bail, ensure, Context, Result};
 use rattle_core::{
-    write_elements_csv, write_nodes_csv, write_vtu, Boundary, Mesh, Solution, Study,
+    write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binary, Boundary, Mesh, Solution,
+    Study,
 };
 use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ pub fn write_deck(out: impl Write, study: &Study, mesh: &Mesh, boundary: &Bounda
 pub enum Format {
     Json,
     Vtu,
+    VtuBinary,
     Nodes,
     Elements,
 }
@@ -103,6 +105,7 @@ impl Outputs {
             let start = Instant::now();
             match pending.format {
                 Format::Vtu => write_vtu(file, mesh, solution),
+                Format::VtuBinary => write_vtu_binary(file, mesh, solution),
                 Format::Nodes => write_nodes_csv(file, mesh, solution),
                 Format::Elements => write_elements_csv(file, mesh, solution),
                 Format::Json => continue,

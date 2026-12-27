@@ -55,9 +55,12 @@ enum Command {
         /// Save the same JSON summary printed to stdout.
         #[arg(long, value_name = "FILE")]
         summary: Option<PathBuf>,
-        /// Write a ParaView unstructured grid with raw cell stress tensors.
+        /// Write an ASCII ParaView unstructured grid with raw cell stress tensors.
         #[arg(long, value_name = "FILE")]
         vtu: Option<PathBuf>,
+        /// Write the same grid with full-precision binary arrays for faster export.
+        #[arg(long, value_name = "FILE")]
+        vtu_binary: Option<PathBuf>,
         /// Write node IDs, coordinates, displacements and support reactions.
         #[arg(long, value_name = "FILE")]
         nodes_csv: Option<PathBuf>,
@@ -254,11 +257,13 @@ fn main() -> Result<()> {
             study,
             summary,
             vtu,
+            vtu_binary,
             nodes_csv,
             elements_csv,
         } => {
             let outputs = Outputs::stage([
                 (Format::Vtu, vtu),
+                (Format::VtuBinary, vtu_binary),
                 (Format::Nodes, nodes_csv),
                 (Format::Elements, elements_csv),
                 (Format::Json, summary),
