@@ -90,11 +90,6 @@ pub fn solve(
     let start = Instant::now();
     check_cancel(cancel)?;
     let opts = &study.solver;
-    ensure!(
-        !mesh.tets.is_empty() && !mesh.nodes.is_empty(),
-        "mesh is empty"
-    );
-
     let Boundary {
         fixed,
         forces,
@@ -144,13 +139,13 @@ pub fn solve(
     system.apply(&displacement, &mut reactions, false);
     drop(system);
 
-    let mut applied_n = [0.0; 3];
-    let mut reaction_n = [0.0; 3];
-    let mut moment = [0.0; 3];
+    let mut applied_n = [Sum::default(); 3];
+    let mut reaction_n = [Sum::default(); 3];
+    let mut moment = [Sum::default(); 3];
     let mut scale = 0.0;
     let mut spread: f64 = 0.0;
     let mut free_residual2 = 0.0;
-    let mut work = 0.0;
+    let mut work = Sum::default();
     let mut max_displacement_node = 0;
     let mut max_norm2 = 0.0;
     let origin = mesh.nodes[0];
@@ -160,13 +155,13 @@ pub fn solve(
         let mut norm2 = 0.0;
         for a in 0..3 {
             let imbalance = reactions[i][a] - f[a];
-            applied_n[a] += f[a];
+            applied_n[a].add(f[a]);
             norm2 += u[a] * u[a];
-            work += f[a] * u[a];
+            work.add(f[a] * u[a]);
             if fixed[i][a] {
                 ensure!(u[a] == 0.0, "nonzero displacement at support node {i}");
                 reactions[i][a] = imbalance;
-                reaction_n[a] += imbalance;
+                reaction_n[a].add(imbalance);
             } else {
                 free_residual2 += imbalance * imbalance;
                 reactions[i][a] = 0.0;
@@ -176,9 +171,9 @@ pub fn solve(
         }
         let [x, y, z] = std::array::from_fn(|a| mesh.nodes[i][a] - origin[a]);
         spread = spread.max(x.abs()).max(y.abs()).max(z.abs());
-        moment[0] += y * net[2] - z * net[1];
-        moment[1] += z * net[0] - x * net[2];
-        moment[2] += x * net[1] - y * net[0];
+        moment[0].add(y * net[2] - z * net[1]);
+        moment[1].add(z * net[0] - x * net[2]);
+        moment[2].add(x * net[1] - y * net[0]);
         if norm2 > max_norm2 {
             max_norm2 = norm2;
             max_displacement_node = i;
@@ -191,6 +186,10 @@ pub fn solve(
         "free equilibrium residual {relative_residual:.3e} exceeds requested tolerance {:.3e}",
         opts.relative_tolerance
     );
+    let applied_n = applied_n.map(|s| s.value);
+    let reaction_n = reaction_n.map(|s| s.value);
+    let moment = moment.map(|s| s.value);
+    let work = work.value;
     let imbalance_n: V3 = std::array::from_fn(|a| applied_n[a] + reaction_n[a]);
     ensure!(
         work.is_finite()
