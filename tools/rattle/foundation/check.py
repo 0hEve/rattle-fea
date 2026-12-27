@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import math
 import platform
 import shutil
@@ -103,6 +104,48 @@ def check_rejected(command, deck, reason):
         raise SystemExit(f"Expected rejection for {reason!r}, got {rejected}")
 
 
+def check_summary(command, deck, header, rows):
+    result = subprocess.run(
+        [*command, "--summary"], input=deck, text=True, capture_output=True, check=True, timeout=30
+    )
+    if not result.stdout.endswith("\n") or any(c.isspace() for c in result.stdout[:-1]):
+        raise SystemExit(f"Expected one compact JSON line, got {result.stdout!r}")
+    report = json.loads(result.stdout)
+    summary = report["summary"]
+
+    # Reduce the original deck and full field records independently.
+    lines = deck.splitlines()
+    n, m = map(int, lines[0].split()[:2])
+    forces = [list(map(float, line.split()[6:])) for line in lines[1:n + 1]]
+    nodes = [list(map(float, row[2:])) for row in rows[:n]]
+    lengths = [math.hypot(*node[:3]) for node in nodes]
+    vm = [float(row[-1]) for row in rows[n:]]
+    work = math.fsum(f[k] * u[k] for f, u in zip(forces, nodes, strict=True) for k in range(3))
+    applied = [math.fsum(axis) for axis in zip(*forces)]
+    reaction = [math.fsum(node[k] for node in nodes) for k in range(3, 6)]
+    if (
+        report["mesh"] != {"nodes": n, "elements": m}
+        or summary["iterations"] != int(header[1])
+        or summary["relative_residual"] != float(header[2])
+        or summary["max_displacement_node"] != lengths.index(max(lengths))
+        or not math.isclose(summary["max_displacement_mm"], max(lengths), rel_tol=1e-13)
+        or summary["max_von_mises_element"] != vm.index(max(vm))
+        or summary["max_von_mises_mpa"] != max(vm)
+        or not math.isclose(summary["strain_energy_n_mm"], 0.5 * work, rel_tol=1e-13)
+    ):
+        raise SystemExit(f"Summary disagrees with full fields: {report}")
+    for key, expected in {
+        "applied_n": applied,
+        "reaction_n": reaction,
+        "imbalance_n": [f + r for f, r in zip(applied, reaction)],
+    }.items():
+        if not all(
+            math.isclose(x, y, rel_tol=1e-13, abs_tol=1e-14)
+            for x, y in zip(summary[key], expected, strict=True)
+        ):
+            raise SystemExit(f"Expected {key}={expected}, got {summary[key]}")
+
+
 def check_solution(command, deck, expected, absolute):
     _, _, _, _, tolerance, limit = deck.splitlines()[0].split()
     result = subprocess.run(
@@ -120,6 +163,7 @@ def check_solution(command, deck, expected, absolute):
             for value, want in zip(row[2:], reference[2:], strict=True)
         ):
             raise SystemExit(f"Expected {reference}, got {row}")
+    check_summary(command, deck, header, rows)
     print(" ".join(header), flush=True)
 
 
@@ -134,11 +178,13 @@ def check_column(command, cells, limit):
             for y in range(2):
                 weight = (2 if y == z else 1) / 6
                 fx = weight if x == cells else (7 if x == y == z == 0 else 0)
+                # Locked Y loads cancel except for 1 N. A naive sum loses it.
+                fy = (1e20, 1, -1e20)[x] if y == z == 0 and x < 3 else 0
                 rx = -weight - fx if x == 0 else 0
                 expected.append(
-                    ("node", str(len(nodes)), x / 1000, -y / 4000, -z / 4000, rx, 0, 0)
+                    ("node", str(len(nodes)), x / 1000, -y / 4000, -z / 4000, rx, -fy, 0)
                 )
-                nodes.append(f"{x} {y} {z} {int(x == 0)} {int(y == 0)} {int(z == 0)} {fx} 0 0")
+                nodes.append(f"{x} {y} {z} {int(x == 0)} {int(y == 0)} {int(z == 0)} {fx} {fy} 0")
     tets = []
     for x in range(cells):
         for first, second in [(4, 5), (5, 1), (1, 3), (3, 2), (2, 6), (6, 4)]:
@@ -150,7 +196,8 @@ def check_column(command, cells, limit):
         return "\n".join([header, *nodes, *tets, ""])
 
     check_solution(command, deck(limit), expected, 1e-9)
-    check_rejected(command, deck(16), "status=1 iterations=16")
+    for args in (command, [*command, "--summary"]):
+        check_rejected(args, deck(16), "status=1 iterations=16")
     # Free the X translation. Large problems must pass the same preflight.
     for i in range(4):
         fields = nodes[i].split()
@@ -173,7 +220,11 @@ def check_deck(executable):
     check_solution(command, deck, expected, 1e-12)
     check_column(command, 24, 40)
     check_column(command, 256, 200)
-    check_rejected(command, deck.replace("0 1 2 3", "0 1 2 4"), "invalid zero-based node index")
+    for args in (command, [*command, "--summary"]):
+        check_rejected(args, deck.replace("0 1 2 3", "0 1 2 4"), "invalid zero-based node index")
+    # Individual loads on locked Z components are finite, but their sum overflows.
+    overflow = deck.replace("1 1 1 0 0 0", "1 1 1 0 0 1e308").replace("1 1 4 0 0", "1 1 4 0 1e308")
+    check_rejected([*command, "--summary"], overflow, "nonfinite force resultant")
 
     # A clamped unit tet with +1 N at its tip used to converge even with a
     # duplicated element or an unloaded body free to rotate about edge 0-1.
@@ -192,7 +243,7 @@ def check_deck(executable):
         nodes = base + [f"{point} 0 0 0 0 0 0" for point in points]
         header = f"{len(nodes)} {1 + len(extra)} 200000 0 1e-12 20"
         check_rejected(command, "\n".join([header, *nodes, "0 1 2 3", *extra, ""]), reason)
-    print("Bar, mixed traction, columns, iteration limit, support and topology checks passed")
+    print("Bar, mixed traction, columns, JSON summary, iteration limit, support and topology checks passed")
 
 
 def main():
