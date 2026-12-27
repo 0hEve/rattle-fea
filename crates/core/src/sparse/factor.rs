@@ -137,8 +137,8 @@ impl Factor {
             let (previous, row) = lower.split_at_mut(start[i]);
             row.sort_unstable_by_key(|e| e.col);
             let mut pivot = diag;
-            for a in 0..3 {
-                pivot[a][a] *= 1. + shift;
+            for (a, row) in pivot.iter_mut().enumerate() {
+                row[a] *= 1. + shift;
             }
             for k in 0..row.len() {
                 let j = row[k].col as usize;
