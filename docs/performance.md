@@ -35,6 +35,23 @@ For comparisons, record the Gmsh version, thread count, machine, operating
 system, Rust version and commit. See [process memory measurements](cli.md#reproduce-the-axial-benchmark)
 and [paired sparse solver tests](sparse-performance.md) for additional checks.
 
+## Check million-node bending
+
+Run the [steel cantilever](../examples/cantilever-1m.json) explicitly.
+Its 1 mm grid must produce 1,000,000 nodes and 5,694,624 Tet4 elements.
+
+```sh
+python3 tools/validation/benchmark.py --runs 1 --cases cantilever
+```
+
+The only load is a uniform force `Fz = −1000 N` on `x+`. The signed mean Z
+displacement over that face is `tip_mean_uz_mm = 2U / Fz`, where `U` is strain
+energy in N·mm. The Euler–Bernoulli estimate is `euler_bernoulli_uz_mm = Fz L³ / (3 E I)`
+with `I = b h³ / 12`. A mean of −2.09169 mm differs from the estimate of
+−2.10051 mm by about 0.42%. Each sample's `relative_discrepancy` (absolute
+difference divided by the magnitude of the estimate) must be at most 2%.
+Shear deformation, 3D end effects and mesh discretization all affect this comparison.
+
 ## Example run
 
 The [individual samples](benchmark-6ade4dd.json) came from an Apple M5 Pro
