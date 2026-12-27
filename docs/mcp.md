@@ -213,10 +213,26 @@ undeformed mesh triangles is at most `tolerance_mm` (default 10⁻⁶ mm).
 An edge or vertex can match several faces. Aim inside the face.
 
 Each `faces` row includes a `point_mm` sample at the centroid of one of the
-face's mesh triangles. To check the sample, pass it back to `faces` with
+face's undeformed mesh triangles, in mm. Pass it back to `faces` with
 `expect_count:1` and compare the ID. Another face within `tolerance_mm` can
-still match, especially on thin parts. Recheck the selection after remeshing
-because the triangles and sample can change.
+still match, especially on thin parts.
+
+`sample_facet_id` identifies that triangle and `sample_element_id` identifies
+the tetrahedron that owns it. Both IDs start at zero. Use them with a job
+solved for the same `study_id` and `revision` as the `faces` response.
+For example, if the `x+` row of `axial_bar` reports facet 79 and element 114,
+these `results` calls read the triangle and its owner.
+
+```jsonl
+{"job_id":"JOB","table":"facets","ids":[79]}
+{"job_id":"JOB","table":"elements","ids":[114]}
+```
+
+The facet's `face_id` and `owner_element_id` confirm the mapping. For the
+adjacent tetrahedron's raw stress in MPa, the second call alone is enough.
+Using the ID avoids roundoff that can put a boundary coordinate just outside
+the solid on a sloping triangle. Recheck the face and get fresh sample IDs
+after remeshing.
 
 For the [STEP bracket](../examples/bracket/README.md), root the server at
 `examples` and call `study_open` with `{"study_path":"bracket/bracket.json"}`.

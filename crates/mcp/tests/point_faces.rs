@@ -15,6 +15,16 @@ fn check_samples(c: &mut Client, study: &Value, shared_vertex: [i32; 3]) {
             json!({"study_id":id,"point_mm":row["point_mm"],"expect_count":1}),
         );
         assert_eq!(&hit["rows"][0], row);
+
+        let facets = c.ok(
+            "study_inspect",
+            json!({"study_id":id,"expected_revision":page["revision"],"section":"facets",
+                "offset":row["sample_facet_id"],"limit":1}),
+        );
+        let facet = &facets["rows"][0];
+        assert_eq!(facet["id"], row["sample_facet_id"]);
+        assert_eq!(facet["face_id"], row["id"]);
+        assert_eq!(facet["owner_element_id"], row["sample_element_id"]);
     }
 
     let err = c.error(
@@ -23,6 +33,49 @@ fn check_samples(c: &mut Client, study: &Value, shared_vertex: [i32; 3]) {
         "face_count",
     );
     assert_eq!(err["observed"], 3);
+}
+
+fn sample_von_mises_mpa(c: &mut Client, faces: &Value) -> f64 {
+    let sample = &faces["rows"][0];
+    let mut job = c.ok(
+        "solve",
+        json!({"study_id":faces["study_id"],"expected_revision":faces["revision"]}),
+    );
+    while job["state"] == "running" {
+        job = c.ok("job", json!({"job_id":job["job_id"],"wait_ms":1000}));
+    }
+    assert_eq!(job["state"], "succeeded");
+    let mut results = |table: &str, ids: Value| {
+        let mut page = c.ok(
+            "results",
+            json!({"job_id":job["job_id"],"table":table,"ids":ids}),
+        );
+        assert_eq!(page["study_id"], faces["study_id"]);
+        assert_eq!(page["revision"], faces["revision"]);
+        page["rows"].take()
+    };
+    let facet = &results("facets", json!([sample["sample_facet_id"]]))[0];
+    let element = &results("elements", json!([sample["sample_element_id"]]))[0];
+    assert_eq!(facet["id"], sample["sample_facet_id"]);
+    assert_eq!(facet["face_id"], sample["id"]);
+    assert_eq!(facet["owner_element_id"], element["id"]);
+    assert_eq!(element["id"], sample["sample_element_id"]);
+
+    // Reconstruct the triangle centroid independently of the face index.
+    let nodes = results("nodes", facet["node_ids"].clone());
+    let nodes = nodes.as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    for node in nodes {
+        assert!(element["node_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&node["id"]));
+    }
+    for k in 0..3 {
+        let sum: f64 = nodes.iter().map(|n| n["xyz_mm"][k].as_f64().unwrap()).sum();
+        assert!((sum / 3. - sample["point_mm"][k].as_f64().unwrap()).abs() < 1e-10);
+    }
+    element["von_mises_mpa"].as_f64().unwrap()
 }
 
 #[test]
@@ -77,6 +130,7 @@ fn point_filters_combine_with_face_metadata_and_guard_edits() {
     );
     assert_eq!(face["rows"][0]["id"], "x+");
     assert_eq!(face["rows"][0]["point_mm"][0], 100.);
+    assert!((sample_von_mises_mpa(&mut c, &face) - 10.).abs() < 1e-5);
     c.ok(
         "faces",
         json!({"study_id":id,"point_mm":[100.000002,1,3],"expect_count":0}),
@@ -183,6 +237,7 @@ fn bracket_step_picks_metal_around_holes_and_the_curved_bore() {
         json!({"study_id":id,"point_mm":[13,0,74],"tolerance_mm":0.1,"expect_count":1}),
     );
     assert_eq!(bore["rows"][0]["id"], "step:38");
+    assert!(sample_von_mises_mpa(&mut c, &bore).is_finite());
     c.ok("study_close", json!({"study_id":id,"expected_revision":1}));
 }
 
