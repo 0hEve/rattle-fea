@@ -1,6 +1,6 @@
 //! Assembled linear tetrahedra on an arbitrary node graph. Each row owns
 //! its 3x3 blocks, so a matrix product needs neither atomics nor a reduction.
-use crate::{kernel, Cancel, Material, Mesh, System, V3};
+use crate::{kernel, pcg::Refinement, Cancel, Material, Mesh, System, V3};
 use anyhow::{ensure, Result};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering;
@@ -121,7 +121,7 @@ impl Incidence {
 }
 
 /// A consecutive range of compressed sparse rows. Store only off-diagonals.
-/// The diagonal is needed explicitly just once, during factorization.
+/// The assembly diagonal is discarded after preconditioner setup.
 struct Rows {
     start: Vec<usize>,
     columns: Vec<u32>,
@@ -292,6 +292,18 @@ impl System for Sparse<'_> {
             self.factor.scatter(&fine, z, |_, _| {});
         }
         self.project(z);
+    }
+
+    fn refine(&self, x: &mut [V3], r: &mut [V3], cancel: &Cancel) -> Refinement {
+        // Each coordinate uses the residual left by its predecessors.
+        for i in 0..x.len() {
+            if i % ROWS == 0 && cancel.load(Ordering::Relaxed) {
+                return Refinement::Cancelled;
+            }
+            let (cols, blocks) = self.rows[i / ROWS].row(i % ROWS);
+            blocks::refine_row(i, cols, blocks, self.fixed, x, r);
+        }
+        Refinement::Candidate
     }
 
     fn name(&self) -> &'static str {

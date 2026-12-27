@@ -150,6 +150,41 @@ fn irregular_mesh_matches_element_forces_reactions_and_energy() {
 }
 
 #[test]
+fn rounding_sweep_projects_locked_equations_and_honors_cancel() {
+    let mesh = warped([2, 1, 1]);
+    let fixed: Vec<_> = mesh
+        .nodes
+        .iter()
+        .map(|&[x, y, z]| [x == 0., y == 0., z == 0.])
+        .collect();
+    let system = sparse::build(&mesh, &material(0.3), &fixed, &Cancel::default()).unwrap();
+    let mut x = vec![[0.; 3]; mesh.nodes.len()];
+    let mut rhs = vec![[1., -2., 3.]; x.len()];
+    project(&mut rhs, &fixed);
+    let mut r = rhs.clone();
+    assert!(matches!(
+        system.refine(&mut x, &mut r, &Cancel::new(true)),
+        pcg::Refinement::Cancelled
+    ));
+    assert_eq!(r, rhs);
+    assert!(matches!(
+        system.refine(&mut x, &mut r, &Cancel::default()),
+        pcg::Refinement::Candidate
+    ));
+    let mut ku = vec![[0.; 3]; x.len()];
+    system.apply(&x, &mut ku, true);
+    assert!(dot(&r, &r) < dot(&rhs, &rhs));
+    for i in 0..x.len() {
+        for a in 0..3 {
+            if fixed[i][a] {
+                assert_eq!((x[i][a], r[i][a]), (0., 0.));
+            }
+            assert!((r[i][a] - (rhs[i][a] - ku[i][a])).abs() < 1e-13);
+        }
+    }
+}
+
+#[test]
 fn rigid_motion_has_no_internal_force() {
     let mesh = warped([3, 3, 2]);
     let n = mesh.nodes.len();
@@ -458,6 +493,14 @@ fn main() -> u8 {
     transfer::add_block(&mut out, 2.0, k);
     assert!(out[0][0] == 0.0 && out[1][1] == 0.0);
     assert!(blocks::dot(out[2], [1.0; 3]) == 4.0);
+
+    // At 2^53 a proposed +1.5 rounds to +2. Only one equation is free.
+    let mut u = [[9007199254740992.0, 0.0, 0.0], [0.0; 3]];
+    let mut r = [[1.5, 0.0, 0.0], [0.0; 3]];
+    let fixed = [[false, true, true], [true; 3]];
+    blocks::refine_row(0, &[1], &[[[-1.0; 3]; 3]], &fixed, &mut u, &mut r);
+    assert!(u[0][0] == 9007199254740994.0 && r[0][0] == -0.5);
+    assert!(r[0][1] == 0.0 && r[1][0] == 0.0);
 
     // Symmetric tridiagonal matrix with diagonal [4,5,5] and off-diagonal 2.
     let mut a = [4.0, 2.0];

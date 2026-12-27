@@ -270,6 +270,10 @@ pub trait System: Sync {
     fn apply(&self, x: &[V3], y: &mut [V3], constrained: bool);
     /// SPD approximation of K^-1. Zero the locked components of the output.
     fn precondition(&self, r: &[V3], z: &mut [V3]);
+    /// Optional correction of a stalled iterate on the free equations.
+    fn refine(&self, _x: &mut [V3], _r: &mut [V3], _cancel: &Cancel) -> pcg::Refinement {
+        pcg::Refinement::Unsupported
+    }
     fn name(&self) -> &'static str;
 }
 pub type Cancel = AtomicBool;
