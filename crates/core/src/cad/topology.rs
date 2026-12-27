@@ -1,6 +1,7 @@
 //! Incidence checks on the input STL shell and the generated volume mesh.
 use crate::{Mesh, V3};
 use anyhow::{ensure, Result};
+use robust::{orient3d, Coord3D};
 
 pub(super) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -16,6 +17,15 @@ pub(super) fn cross(a: V3, b: V3) -> V3 {
 
 pub(super) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub(super) fn side([a, b, c]: [V3; 3], p: V3) -> f64 {
+    // Avoid adaptive expansion work on axis-aligned coplanar faces.
+    if (0..3).any(|k| a[k] == b[k] && a[k] == c[k] && a[k] == p[k]) {
+        return 0.;
+    }
+    let coord = |[x, y, z]: V3| Coord3D { x, y, z };
+    orient3d(coord(a), coord(b), coord(c), coord(p))
 }
 
 // Join cells only across complete edges (STL) or complete faces (Tet4).
@@ -35,9 +45,11 @@ impl Components {
         i
     }
 
-    fn join(&mut self, a: u32, b: u32) {
+    // Return the surviving and absorbed roots. Equal roots close a cycle.
+    fn join(&mut self, a: u32, b: u32) -> (usize, usize) {
         let (i, j) = (self.root(a), self.root(b));
         self.0[i.max(j) as usize] = i.min(j);
+        (i.min(j) as usize, i.max(j) as usize)
     }
 
     fn connected(&mut self) -> bool {
@@ -45,7 +57,8 @@ impl Components {
     }
 }
 
-pub(super) fn check_shell(tris: &[[u32; 3]]) -> Result<()> {
+/// Validate the closed shell and optionally mark planar boundaries in source units.
+pub(super) fn check_shell(tris: &[[u32; 3]], split_planes: Option<&[V3]>) -> Result<Vec<[u32; 2]>> {
     ensure!(
         tris.len() >= 4,
         "A watertight STL needs at least four triangles"
@@ -78,7 +91,69 @@ pub(super) fn check_shell(tris: &[[u32; 3]]) -> Result<()> {
         parts.connected(),
         "STL contains multiple disconnected shells. Export one watertight body"
     );
-    Ok(())
+    let Some(nodes) = split_planes else {
+        return Ok(Vec::new());
+    };
+    drop(parts);
+    // Incidence and winding are now known. Reuse the sorted pairs, so every
+    // perimeter edge (including each hole) is emitted at most once.
+    let pairs = edges
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[(edge, i, _), (_, j, _)]| (edge, i, j));
+    Ok(plane_edges(tris, nodes, pairs))
+}
+
+fn plane_edges(
+    tris: &[[u32; 3]],
+    nodes: &[V3],
+    pairs: impl Iterator<Item = ([u32; 2], u32, u32)> + Clone,
+) -> Vec<[u32; 2]> {
+    let points = |i: u32| tris[i as usize].map(|v| nodes[v as usize]);
+    let mut planes = Components::new(tris.len());
+    let mut keep = vec![false; tris.len()];
+    for (edge, i, j) in pairs.clone() {
+        let opposite = tris[j as usize]
+            .into_iter()
+            .find(|v| !edge.contains(v))
+            .expect("nondegenerate triangle has a vertex opposite the edge");
+        if side(points(i), nodes[opposite as usize]) == 0. {
+            let (root, other) = planes.join(i, j);
+            // A cycle of edge-adjacent triangles surrounds an interior
+            // vertex or a hole. Isolated facets and open strips of quads
+            // on a tessellated cylinder have no such evidence of a flat.
+            keep[root] |= root == other || keep[other];
+        }
+    }
+    // Rounding an inclined plane to STL coordinates can leave small islands
+    // of exact coplanarity. If even one bend at the perimeter is too small
+    // to distinguish by its single-precision cosine, skip the whole patch.
+    // Never grow a patch to include an almost-coplanar neighbour.
+    let unit_normal = |i| {
+        let [a, b, c] = points(i);
+        let n = cross(sub(b, a), sub(c, a));
+        let length = n[0].hypot(n[1]).hypot(n[2]);
+        n.map(|v| v / length)
+    };
+    for (_, i, j) in pairs.clone() {
+        let a = planes.root(i) as usize;
+        let b = planes.root(j) as usize;
+        if a != b && (keep[a] || keep[b]) {
+            let cosine = dot(unit_normal(i), unit_normal(j)) as f32;
+            if !cosine.is_finite() || cosine >= 1. {
+                keep[a] = false;
+                keep[b] = false;
+            }
+        }
+    }
+    pairs
+        .filter_map(|(edge, i, j)| {
+            let a = planes.root(i) as usize;
+            let b = planes.root(j) as usize;
+            (a != b && (keep[a] || keep[b])).then_some(edge)
+        })
+        .collect()
 }
 
 // The four outward windings of a positively oriented tetrahedron.

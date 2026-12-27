@@ -18,6 +18,10 @@ const PATHS: [[usize; 3]; 6] = [
 
 pub(super) fn generate(size: V3, settings: &MeshSettings, cancel: &Cancel) -> Result<Mesh> {
     ensure!(
+        !settings.split_stl_planes,
+        "split_stl_planes applies only to STL imports"
+    );
+    ensure!(
         settings.face_sizes.is_empty(),
         "face_sizes applies only to STEP and STL imports"
     );

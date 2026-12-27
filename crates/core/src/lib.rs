@@ -64,6 +64,9 @@ pub struct MeshSettings {
     pub divisions: Option<[usize; 3]>,
     pub curvature_samples: usize,
     pub feature_angle_deg: f64,
+    /// Preserve the outlines of connected, exactly planar regions of an STL.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub split_stl_planes: bool,
     pub optimize: bool,
     pub max_nodes: usize,
 }
@@ -76,6 +79,7 @@ impl Default for MeshSettings {
             divisions: None,
             curvature_samples: 20,
             feature_angle_deg: 40.0,
+            split_stl_planes: false,
             optimize: true,
             max_nodes: MAX_NODES,
         }

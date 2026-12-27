@@ -1,8 +1,9 @@
 //! A closed edge graph can still cross itself. Check the original facets
 //! before patch classification or remeshing can move a small intersection.
+use super::super::topology::side;
 use crate::V3;
 use anyhow::{bail, ensure, Context, Result};
-use robust::{orient2d, orient3d, Coord, Coord3D};
+use robust::{orient2d, Coord};
 
 mod bvh;
 
@@ -67,15 +68,6 @@ fn project(p: V3, [x, y]: Axes) -> Coord<f64> {
         x: p[x as usize],
         y: p[y as usize],
     }
-}
-
-fn side([a, b, c]: Triangle, p: V3) -> f64 {
-    // Avoid adaptive expansion work on axis-aligned coplanar faces.
-    if (0..3).any(|k| a[k] == b[k] && a[k] == c[k] && a[k] == p[k]) {
-        return 0.;
-    }
-    let coord = |[x, y, z]: V3| Coord3D { x, y, z };
-    orient3d(coord(a), coord(b), coord(c), coord(p))
 }
 
 fn same_side(a: f64, b: f64) -> bool {

@@ -34,6 +34,10 @@ pub(crate) fn import_cancellable(
         }
         Geometry::Block { .. } => bail!("Use build_mesh for a block, not CAD import"),
     };
+    ensure!(
+        !settings.split_stl_planes || kind == "stl",
+        "split_stl_planes applies only to STL imports"
+    );
     let fields = sizing::fields(kind, settings)?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     ensure!(
@@ -67,7 +71,7 @@ pub(crate) fn import_cancellable(
     let mut unit_warning = None;
     let source = if let Geometry::Stl { scale_to_mm, .. } = geometry {
         let skin = File::create(work.join("skin.msh"))?;
-        let (volume, area) = stl::convert(input, *scale_to_mm, skin)?;
+        let (volume, area) = stl::convert(input, *scale_to_mm, skin, settings.split_stl_planes)?;
         gmsh::Source::Stl { volume, area }
     } else {
         unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
@@ -107,7 +111,12 @@ pub(crate) fn import_cancellable(
     }
     mesh.warnings.extend(warnings);
     if kind == "stl" {
-        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
+        let warning = if settings.split_stl_planes {
+            "STL is faceted. Sparse or noisy flat regions may remain joined. Verify the unit scale, patch areas and normals before applying loads."
+        } else {
+            "STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads."
+        };
+        mesh.warnings.push(warning.into());
     }
     Ok(mesh)
 }
