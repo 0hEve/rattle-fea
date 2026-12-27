@@ -15,13 +15,15 @@ to the configured study directory. Load JSON and CAD only from authorized roots.
    Check the resultant before `solve`. Specify the total force **per face**.
 3. If running, call `job` with `wait_ms`. Check convergence, force balance and
    warnings. Use `probe` for face extrema and `results` with IDs for individual
-   records. Report raw element peaks with units, coordinates and mesh size.
+   records. Use `section` for an interior cut, then request the element IDs
+   it returns. Report raw peaks with units, coordinates and mesh size.
    Check mesh refinement separately before drawing engineering conclusions.
 4. Use `write` to save a study for the desktop or export VTU/CSV. Prefer new
    paths under `Studies/`. Close finished studies. Handles expire on server exit.
 
-See [MCP tools](docs/mcp.md), the [STEP workflow](examples/mcp/plate.py) and
-the [CLI](docs/cli.md). If MCP is unavailable, the CLI supports the same
+See [MCP tools](docs/mcp.md), [plane selection](examples/mcp/plate.py),
+[point selection and sections](examples/mcp/bracket.py) and the [CLI](docs/cli.md).
+If MCP is unavailable, the CLI supports the same
 study JSON with `inspect`, `validate` and `solve`.
 
 ## Develop the application

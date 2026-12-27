@@ -75,6 +75,9 @@ Expect **0.005 mm**, **10 MPa** and **−1,000 N** along X. If the job is
 running, call `job` with `{"request_key":"bar-1","wait_ms":500,"trace":true}`.
 The [drilled plate example](examples/mcp/plate.py) shows how to select faces
 geometrically, check the exact match count, apply a load and inspect results.
+The [bracket example](examples/mcp/bracket.py) picks the metal around three
+holes by point and normal, measures an [interior section](docs/sections.md)
+and saves a study you can open in the desktop.
 Use `study_edit` with `dry_run:true` to preview changes. Use `write` to
 save the inputs for the desktop or export full fields as CSV or VTU.
 

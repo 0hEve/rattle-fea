@@ -49,6 +49,19 @@ the [local Gmsh installation](install-gmsh.md). It writes no files.
 uv run examples/mcp/plate.py target/release/rattle-mcp
 ```
 
+The [bracket example](../examples/mcp/bracket.py) starts from raw STEP. It
+picks the two bolt seats and the front ring by point and normal, checks that
+the bore center is empty and previews a 1 kN thrust. It solves, verifies the
+reaction and looks up the full stress tensor at the peak on a Z = 32 mm cut.
+
+```sh
+uv run examples/mcp/bracket.py target/release/rattle-mcp --output bracket-run
+./target/release/rattle-desktop bracket-run/loaded.json --solve
+```
+
+Choose a new directory for `--output`. Keep the copied STEP file with the
+saved study. Omit the option for a temporary workspace.
+
 ## Solve in one call
 
 Call `study_open` with these arguments.
@@ -80,6 +93,7 @@ a face check or `results` for individual records.
 | `solve` | Start or reuse a solve for one revision. |
 | `job` | Poll, wait briefly or request cancellation by job ID or request key. |
 | `probe` | Find extrema, IDs and locations globally or on one face. |
+| `section` | [Cut through a solid](sections.md) to measure area, stress and integrated traction. |
 | `results` | Page nodes, elements, support reactions, boundary triangles or warnings. |
 | `write` | Save a study or stream a completed job to VTU or CSV. |
 | `study_close` | Release a study, its jobs and request keys. Save first. |
