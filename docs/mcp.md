@@ -506,7 +506,7 @@ ID. Face queries use distinct boundary nodes or adjacent tetrahedra.
 
 ### Get weighted means from the same job
 
-Set `include_means:true` on a displacement or element probe to get **both**
+Set `include_means:true` on a displacement or element probe to get all four
 means alongside the usual extrema. For example, on the solved
 [STEP bracket](../examples/bracket/README.md), probe the loaded ring.
 
@@ -518,16 +518,28 @@ means alongside the usual extrema. For example, on the solved
   The demo ring moves about +0.244 mm in Y. For this single uniform load,
   compare with `2 * summary.strain_energy_n_mm / 1000`. The `displacement_mm`
   field still uses magnitudes for its extrema. No mean magnitude is reported.
-- `mean_von_mises_mpa` averages the raw von Mises values calculated separately
-  for each tetrahedron.
+- `mean_stress_mpa` gives the signed raw stress components `xx`, `yy`, `zz`,
+  `xy`, `yz`, `zx` in global axes, with tension positive.
+- `mean_strain` uses the same keys for dimensionless strain, with engineering
+  shear (γxy = 2εxy). The job's homogeneous linear material law converts
+  mean stress to mean strain.
+- `mean_von_mises_mpa` averages each tetrahedron's raw von Mises stress.
+  This can differ from von Mises stress calculated from `mean_stress_mpa`.
 - With `face`, the weight is undeformed triangle area. Each triangle contributes
-  the average of its three nodal displacement vectors and its owner's stress
-  value. All matching triangles count, even when they share an owner. The
+  the average of its three nodal displacement vectors and its owner's raw
+  stress. All matching triangles count, even when they share an owner. The
   response includes their total `area_mm2`.
 - Omit `face` to weight by undeformed tetrahedron volume and get `volume_mm3`.
   Each tetrahedron contributes the average of its four nodal vectors and its
-  own von Mises value. Both rules integrate the linear displacement field
+  own raw stress. Both rules integrate the linear displacement field
   exactly on the mesh. Check mesh refinement separately.
+
+For an axial check, use `{"job_id":"JOB","field":"zz_mpa","include_means":true}`.
+If all Z reactions act at one end and the only load is a signed Z force
+`F` on the opposite end at distance `L` in mm, compare `mean_stress_mpa.zz`
+with `F * L / volume_mm3`. Use the meshed volume, including for a part with a bore.
+Read `mean_strain.zz` for the axial strain, which includes the effect of
+transverse stresses through Poisson's ratio.
 
 The option defaults to false. It leaves `count`, `min` and `max` tied to the
 requested field's distinct IDs. Reaction probes sum nodal forces in
