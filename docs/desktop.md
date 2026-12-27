@@ -34,7 +34,9 @@ without it.
    reference yield strength. Changes apply to this study only.
 3. Choose **Mesh**. Enter target spacing in mm or specify the three cell counts
    for a block. Explicit cell counts override spacing. CAD settings include
-   minimum size, samples per full turn, optimization and the STL feature angle.
+   a minimum target spacing, samples per full turn, optimization and the STL
+   feature angle. Actual edges can be shorter or longer than the targets.
+   Check **Shortest edge** and **Longest edge** under **Current mesh**.
    The node limit cannot exceed 1,000,000. Select **Apply and mesh** to commit
    a change or **Revert** to keep the current mesh.
 4. Click a surface or choose **Faces** and filter by ID. Inspect its area in
@@ -77,7 +79,7 @@ Remesh before choosing a replacement face.
 
 ### Keep supports and loads during refinement
 
-On a loaded STEP or STL study, change only **Target size**, **Minimum**,
+On a loaded STEP or STL study, change only **Target size**, **Min. target**,
 **Curvature samples** or local face sizing. Choose **Apply and mesh**, then
 **Keep assignments and mesh**. For the [thrust bracket](../examples/bracket),
 try 1.5 mm target spacing, a 0.75 mm minimum and 48 curvature samples. Check

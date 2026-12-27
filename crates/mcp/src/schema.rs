@@ -198,7 +198,8 @@ fn study_help(action: &str, first_fields: &str) -> String {
          Use an exact name from materials or a full object. Set face to a string ID or a faces filter \
          matching exactly one face on the mesh. Filters (max {MAX_SELECTORS} per call) return IDs in \
          resolved_faces. Put expect_count in expect_faces. Locks follow XYZ. Force is total N per face. \
-         Positive pressure acts inward (MPa). Gravity uses m/s².\n\
+         Positive pressure acts inward (MPa). Gravity uses m/s². CAD size_mm and min_size_mm \
+         set spacing targets. Read mesh.min_edge_mm and mesh.max_edge_mm for actual lengths.\n\
          {{{first_fields},\n{setup}}}"
     )
 }
