@@ -7,8 +7,9 @@ mod results;
 mod schema;
 mod studies;
 
-use std::path::PathBuf;
+use std::{io::Write, path::PathBuf};
 
+use anyhow::Context;
 use clap::Parser;
 use serde_json::{json, Value};
 
@@ -18,11 +19,34 @@ struct Args {
     /// Existing authorized directory. Repeat for more roots. Relative paths use the first root.
     #[arg(long, alias = "workspace", default_value = ".")]
     root: Vec<PathBuf>,
+
+    /// Print JSON for an MCP client with these roots and exit.
+    #[arg(long)]
+    print_config: bool,
 }
 
 fn main() -> anyhow::Result<()> {
-    let workspace = files::Workspace::new(Args::parse().root)?;
+    let args = Args::parse();
+    let workspace = files::Workspace::new(args.root)?;
+    if args.print_config {
+        return print_config(&workspace);
+    }
     protocol::serve(studies::Server::new(workspace))
+}
+
+fn print_config(workspace: &files::Workspace) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let command = exe.to_str().context("Executable path must be UTF-8")?;
+    let mut args = Vec::new();
+    for root in workspace.requested_roots() {
+        let root = root
+            .to_str()
+            .context("Workspace roots must be UTF-8 paths")?;
+        args.extend(["--root", root]);
+    }
+    let config = json!({"mcpServers": {"rattle-fea": {"command": command, "args": args}}});
+    writeln!(std::io::stdout().lock(), "{config:#}")?;
+    Ok(())
 }
 
 type Result<T> = std::result::Result<T, Failure>;

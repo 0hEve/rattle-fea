@@ -44,21 +44,19 @@ spacing, curvature and [local refinement](docs/local-sizing.md). Choose
 
 ## Give an agent a study
 
-Create a dedicated directory for the files the agent may read and write.
-Copy the example studies and their CAD files there, preserving their
-relative paths. Set the two absolute paths in your client's stdio configuration.
-On Windows the executable is `rattle-mcp.exe`.
+Open a terminal in the extracted folder. To try the bundled studies, print
+a configuration that limits the server's file access to `examples`.
 
-```json
-{
-  "mcpServers": {
-    "rattle-fea": {
-      "command": "/absolute/path/to/rattle-mcp",
-      "args": ["--root", "/absolute/path/to/studies"]
-    }
-  }
-}
-```
+| Terminal | Command |
+| --- | --- |
+| macOS or Linux | `./rattle-mcp --print-config --root examples` |
+| Windows PowerShell | `.\rattle-mcp.exe --print-config --root examples` |
+
+Review the JSON and add the `rattle-fea` entry under `mcpServers` in your
+client's [stdio settings](docs/mcp.md#connect-a-client). The command prints
+the absolute paths and exits without changing any settings. For your own
+studies, replace `examples` with an existing folder containing only files
+the agent may read and write.
 
 Try this prompt with the connected agent.
 
