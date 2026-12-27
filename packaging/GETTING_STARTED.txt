@@ -19,6 +19,11 @@ von Mises stress of 10 MPa. Try examples/beam.json for a cantilever.
 The CLI prints the result as JSON. Run the same command with --help in
 place of the study path for export options.
 
+To try a million nodes without CAD software, solve examples/cantilever-1m.json.
+The 624 mm beam carries 1,000 N downward on its free end. Expect about
+2.09 mm of downward motion averaged over that face. With an agent, use
+probe on x+ with field uz_mm and include_means set to true.
+
 Standalone solver (when included)
 ---------------------------------
 
@@ -83,7 +88,8 @@ Try this request with your connected agent and the bundled examples.
 For a CAD example, install Gmsh first, then ask the agent to solve
 bracket/bracket.json. Have it find the ring at [-17, -15, 74] mm with
 faces, highlight it with view and use probe with include_means to report
-the area-weighted Y movement. Use section for a cut at Z = 32 mm.
+the area-weighted Y movement. Use section for a cut at Z = 32 mm and
+view with the same section to see the interior stress distribution.
 If the client cannot find those tools after an upgrade, save your work
 and reconnect the server to refresh its tool list.
 
