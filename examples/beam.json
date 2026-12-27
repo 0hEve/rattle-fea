@@ -1,0 +1,14 @@
+{
+  "geometry": {"kind": "block", "size_mm": [120, 24, 16]},
+  "mesh": {"size_mm": 4, "divisions": [30, 6, 4]},
+  "material": {
+    "name": "Structural steel",
+    "young_mpa": 200000,
+    "poisson": 0.3,
+    "density_kg_m3": 7850,
+    "yield_mpa": 250
+  },
+  "constraints": [{"face": "x-", "lock": [true, true, true]}],
+  "loads": [{"kind": "force", "face": "x+", "total_n": [0, 0, -500]}],
+  "solver": {"relative_tolerance": 1e-8, "max_iterations": 5000}
+}
