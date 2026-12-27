@@ -59,7 +59,7 @@ impl Skin {
         Ok(())
     }
 
-    fn write(self, out: File, scale: f64) -> Result<(f64, f64)> {
+    fn write(self, out: File, scale: f64, split_planes: bool) -> Result<(f64, f64)> {
         let Skin {
             mut nodes,
             triangles,
@@ -68,7 +68,12 @@ impl Skin {
             area,
         } = self;
         drop(vertices);
-        check_shell(&triangles)?;
+        // Decide coplanarity in source units, before scaling can round a vertex.
+        let lines = check_shell(&triangles, split_planes.then_some(&nodes))?;
+        ensure!(
+            triangles.len() + lines.len() <= i32::MAX as usize,
+            "STL exceeds Gmsh MSH 2.2 element limit"
+        );
         intersections::check_vertex_rings(&nodes, &triangles)?;
         intersections::check(&nodes, &triangles)?;
         if scale != 1. {
@@ -96,7 +101,7 @@ impl Skin {
             }
         }
         let count = triangles.len() as u32;
-        writeln!(w, "\n$EndNodes\n$Elements\n{count}")?;
+        writeln!(w, "\n$EndNodes\n$Elements\n{}", count + lines.len() as u32)?;
         for n in [2, count, 2] {
             // triangle block with two tags per element
             w.write_all(&n.to_le_bytes())?;
@@ -107,6 +112,18 @@ impl Skin {
             }
             for n in [i as u32 + 1, 0, 1, a + 1, b + 1, c + 1] {
                 w.write_all(&n.to_le_bytes())?;
+            }
+        }
+        // ClassifySurfaces keeps explicit 1D edges as cuts, but can merge
+        // adjacent surface tags. Each line uses two existing skin vertices.
+        if !lines.is_empty() {
+            for n in [1, lines.len() as u32, 2] {
+                w.write_all(&n.to_le_bytes())?;
+            }
+            for (i, [a, b]) in lines.into_iter().enumerate() {
+                for n in [count + i as u32 + 1, 0, 1, a + 1, b + 1] {
+                    w.write_all(&n.to_le_bytes())?;
+                }
             }
         }
         writeln!(w, "\n$EndElements")?;
@@ -231,7 +248,12 @@ fn ascii(input: impl BufRead, scale: f64) -> Result<Skin> {
     }
 }
 
-pub(super) fn convert(file: File, scale: f64, output: File) -> Result<(f64, f64)> {
+pub(super) fn convert(
+    file: File,
+    scale: f64,
+    output: File,
+    split_planes: bool,
+) -> Result<(f64, f64)> {
     let size = file.metadata()?.len();
     let mut input = BufReader::new(file);
     // A binary STL header can also start with "solid". Trust the record length.
@@ -240,9 +262,9 @@ pub(super) fn convert(file: File, scale: f64, output: File) -> Result<(f64, f64)
         input.read_exact(&mut header)?;
         let count = u32::from_le_bytes(header[80..].try_into().unwrap());
         if size == 84 + 50 * u64::from(count) {
-            return binary(input, count, scale)?.write(output, scale);
+            return binary(input, count, scale)?.write(output, scale, split_planes);
         }
         input.rewind()?;
     }
-    ascii(input, scale)?.write(output, scale)
+    ascii(input, scale)?.write(output, scale, split_planes)
 }
