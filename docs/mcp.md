@@ -145,7 +145,7 @@ set to the reviewed revision.
 | `probe` | Find extrema, IDs, locations and optional area or volume means. |
 | `section` | [Cut through a solid](sections.md) to measure area, stress and integrated traction. |
 | `results` | Page nodes, elements, support reactions, boundary triangles or warnings. |
-| [`view`](#inspect-a-surface-or-result) | See the exterior, highlight a face or color a solved field in a PNG. |
+| [`view`](#inspect-a-surface-or-result) | See the exterior, highlight a face or inspect a solved surface or [section](#see-inside-a-solid) in a PNG. |
 | `write` | Save a study or stream a completed job to VTU or CSV. |
 | `study_close` | Release a study, its jobs and request keys. Save first. |
 
@@ -248,8 +248,8 @@ mesh, `"point_mm":[13,0,74],"tolerance_mm":0.1` picks the bore wall (`step:38`).
 
 ### Inspect a surface or result
 
-Call `view` when a picture helps. It renders the exterior mesh in memory,
-without a display, network access or file writes. Use the current study ID
+Call `view` when a picture helps. It renders in memory without a display,
+network access or file writes. For the exterior, use the current study ID
 and revision for geometry, or a successful job ID and field for results.
 
 | What to inspect | Arguments |
@@ -281,6 +281,35 @@ with `mimeType` of `image/png` and base64 `data`. Only this block carries the
 PNG (at most 800 × 704 pixels and 512 KiB before base64). The 32 KiB text
 limit still applies. For `invalid_view` or `view_limit`, try a different
 direction, smaller deformation or coarser mesh. Errors carry no image.
+
+### See inside a solid
+
+Pass a successful job ID and a `section` plane to `view`. For example, on the
+solved [drilled plate](../examples/plate.json), the end face hides the bore.
+This cut at X = 20 mm shows two strips of material separated by the bore.
+
+```json
+{"job_id":"JOB","section":{"axis":"x","at_mm":20}}
+```
+
+The PNG shows only the triangles where the undeformed tetrahedra cross the
+plane. Voids stay empty. Each triangle takes its element's raw von Mises
+stress in MPa. Omit `face`, `direction` and `deformation_scale`. The only
+optional field is `"field":"von_mises_mpa"`.
+
+- `range` gives the minimum and maximum **on the cut**. Like the desktop
+  inspector, `legend_range` runs from zero to the cut maximum. Check the
+  scale before comparing colors across cuts.
+- `section` echoes the plane. `area_mm2`, `element_count` and `facets` match
+  the area, element count and triangle count from the [numeric section
+  query](sections.md#query-the-same-section-through-mcp). Use that query
+  for exact extrema and forces. A pixel can miss a small feature.
+- X, Y and Z cuts use cameras `x+`, `y-` and `z+` respectively. The positive
+  axes pointing right and up are Y/Z, X/Z and X/Y. The center of the cut's
+  bounds in world coordinates (`center_mm`) maps to `center_px` measured
+  from the PNG's top-left corner. Use `mm_per_pixel` along both axes.
+  To check a location, pass its XYZ coordinates to [`results` with
+  `point_mm`](#read-individual-records). A point in a void has no owners.
 
 ### Apply a checked batch
 
@@ -625,7 +654,7 @@ and check bounded pages at both ends of the result tables.
 The optional [SDK image check](../crates/mcp/tests/sdk_view.py) exercises
 both auto and legacy mode. With `--million` it reports five round trips per
 view after solving, including stdio and SDK handling. The Rust image tests
-decode the PNGs and check pixels. The ignored plate test needs Gmsh.
+decode the PNGs and check pixels. The ignored plate tests need Gmsh.
 
 ```sh
 uv run crates/mcp/tests/sdk_view.py target/release/rattle-mcp

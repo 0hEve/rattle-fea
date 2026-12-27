@@ -102,4 +102,6 @@ A section alone cannot establish design safety.
 The desktop caches a nearest-sample image and element IDs for the current
 mesh, solution and plane. A screen sample can miss features smaller than a
 pixel. All reported integrals and extrema use the actual triangles, including
-those smaller than a display sample. MCP returns only the summary.
+those smaller than a display sample. The MCP `section` tool returns the
+numeric summary. For a PNG of the same plane, pass the job ID and plane
+to [`view`](mcp.md#see-inside-a-solid).

@@ -39,6 +39,13 @@ fn choice(values: &[&str]) -> Value {
     json!({"type":"string","enum":values})
 }
 
+fn plane() -> Value {
+    object(
+        json!({"axis":choice(&["x","y","z"]),"at_mm":{"type":"number"}}),
+        &["axis", "at_mm"],
+    )
+}
+
 fn nullable(value: Value) -> Value {
     json!({"anyOf":[value,{"type":"null"}]})
 }
@@ -132,6 +139,11 @@ fn output(name: &str, required: &[&str]) -> Value {
             "unit",
             "range",
             "legend_range",
+            "section",
+            "area_mm2",
+            "element_count",
+            "center_mm",
+            "center_px",
         ]),
         "write" => keys.extend(["study_id", "revision", "job_id"]),
         _ => (),
@@ -144,6 +156,7 @@ fn output(name: &str, required: &[&str]) -> Value {
                 json!({"type":"integer","minimum":0})
             }
             "axis" => choice(&["x", "y", "z"]),
+            "section" if name == "view" => plane(),
             "area_mm2" | "volume_mm3" if name == "probe" => {
                 json!({"type":"number","exclusiveMinimum":0})
             }
@@ -165,8 +178,8 @@ fn output(name: &str, required: &[&str]) -> Value {
             }
             "state" => choice(&["running", "cancelling", "succeeded", "cancelled"]),
             "applied_n" => json!({"type":["array","null"]}),
-            "resultant_n" | "normal" => array(json!({"type":"number"}), 3, 3),
-            "range" | "legend_range" => array(json!({"type":"number"}), 2, 2),
+            "resultant_n" | "normal" | "center_mm" => array(json!({"type":"number"}), 3, 3),
+            "range" | "legend_range" | "center_px" => array(json!({"type":"number"}), 2, 2),
             "deformation_scale" | "mm_per_pixel" => json!({"type":"number","minimum":0}),
             "relative_residual" => json!({"type":["number","null"]}),
             "next_offset" => json!({"type":["integer","null"]}),
@@ -251,7 +264,7 @@ fn definitions() -> Vec<Value> {
         &["name", "young_mpa", "poisson", "density_kg_m3"],
     );
     let mut filter = json!({"id":id,"normal":vec3,"center_mm":vec3,"point_mm":vec3,
-        "plane":object(json!({"axis":choice(&["x","y","z"]),"at_mm":number}), &["axis","at_mm"]),
+        "plane":plane(),
         "min_area_mm2":unit,"max_area_mm2":unit});
     // Tolerances only modify a filter. They cannot select a face on their own.
     let required = filter
@@ -324,8 +337,8 @@ fn definitions() -> Vec<Value> {
         tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa) and XYZ forces (N). resultant_n integrates traction on the positive normal. For a free-body check, positive_side_nodal_n sums applied forces and reactions at nodes > at_mm (>= at the mesh maximum). resultant_minus_nodal_n is integrated minus nodal. Crossing loads and supports split by node. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
             object(json!({"job_id":id,"axis":choice(&["x","y","z"]),"at_mm":number}), &["job_id","axis","at_mm"]),
             &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n","positive_side_nodal_n","resultant_minus_nodal_n"],true),
-        tool("view","Return a PNG of exterior facets. Use study_id + expected_revision to inspect geometry and optionally highlight one face, or job_id + field for a solved contour. Direction is the camera position (default iso). Deformation scale defaults to 0, 1 is true scale. Range covers the full solution.",
-            object(extend(json!({"face":id,"job_id":id,"field":choice(&["von_mises_mpa","displacement_mm"]),
+        tool("view",r#"Return a PNG. To see inside a solved solid, use {"job_id":"JOB","section":{"axis":"x","at_mm":50}}. The undeformed cut shows raw von Mises stress (MPa) from zero to the cut maximum. Omit face, direction and deformation_scale. For the exterior, use study_id + expected_revision with optional face, or job_id + field with the full solution range. Direction is the camera position (default iso). Deformation scale defaults to 0, 1 is true scale."#,
+            object(extend(json!({"face":id,"job_id":id,"section":plane(),"field":choice(&["von_mises_mpa","displacement_mm"]),
                 "direction":choice(&["iso","x+","x-","y+","y-","z+","z-"]),
                 "deformation_scale":{"type":"number","minimum":0,"maximum":1e6}}),&study), &[]),
             &["study_id","revision","field","direction","deformation_scale","facets","width_px","height_px","mm_per_pixel"],true),

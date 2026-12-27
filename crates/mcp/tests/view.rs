@@ -56,6 +56,34 @@ fn view(c: &mut Client, args: Value) -> Image {
     }
 }
 
+fn cut(c: &mut Client, job: &Value, axis: &str, at: f64) -> (Image, Value) {
+    let plane = json!({"axis":axis,"at_mm":at});
+    let numeric = c.ok("section", json!({"job_id":job,"axis":axis,"at_mm":at}));
+    let image = view(c, json!({"job_id":job,"section":plane}));
+    let data = &image.data;
+    assert_eq!(data["section"], plane);
+    for key in [
+        "job_id",
+        "study_id",
+        "revision",
+        "area_mm2",
+        "element_count",
+    ] {
+        assert_eq!(data[key], numeric[key], "{key}");
+    }
+    assert_eq!(data["facets"], numeric["triangle_count"]);
+    assert_eq!(data["deformation_scale"], 0.);
+    assert_eq!(data["field"], "von_mises_mpa");
+    assert_eq!(data["unit"], "MPa");
+    let peak = &numeric["max"]["von_mises_mpa"];
+    assert_eq!(
+        data["range"],
+        json!([numeric["min"]["von_mises_mpa"], peak])
+    );
+    assert_eq!(data["legend_range"], json!([0., peak]));
+    (image, numeric)
+}
+
 #[test]
 fn selection_uses_depth_and_the_current_revision_without_writing_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,6 +176,30 @@ fn job_colors_and_displaced_positions_stay_on_the_solved_mesh() {
             assert_eq!(v.pixel(50, y), v.pixel(750, y));
         }
     }
+    // The original bar has 24 intersected tets here. The remesh has six.
+    let (slice, _) = cut(&mut c, job, "x", 52.);
+    let data = &slice.data;
+    assert_eq!(data["revision"], 1);
+    assert_eq!(data["element_count"], 24);
+    assert_eq!(data["facets"], 32);
+    assert_eq!(data["area_mm2"], 100.);
+    assert_eq!(data["center_mm"], json!([52., 5., 5.]));
+    assert_eq!(data["center_px"], json!([400., 336.]));
+    assert!((544. * data["mm_per_pixel"].as_f64().unwrap() - 10.).abs() < 1e-10);
+    assert!((data["legend_range"][1].as_f64().unwrap() - 10.).abs() < 1e-6);
+    // No false gradients, triangle outlines or cracks across the 10 MPa bar.
+    for y in 65..607 {
+        for x in 129..671 {
+            assert_eq!(slice.pixel(x, y), [203, 48, 47]);
+        }
+    }
+    let err = c.error(
+        "view",
+        json!({"job_id":job,"section":{"axis":"y","at_mm":11}}),
+        "invalid_section",
+    );
+    assert_eq!(err["axis"], "y");
+    assert_eq!(err["range_mm"], json!([0., 10.]));
     c.ok(
         "study_close",
         json!({"study_id":study,"expected_revision":2}),
@@ -157,6 +209,43 @@ fn job_colors_and_displaced_positions_stay_on_the_solved_mesh() {
         json!({"job_id":job,"field":"displacement_mm"}),
         "unknown_job",
     );
+    c.error(
+        "view",
+        json!({"job_id":job,"section":{"axis":"x","at_mm":50}}),
+        "unknown_job",
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn section_pixels_match_world_space_extrema_on_all_three_axes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok(
+        "study_open",
+        json!({"preset":"cantilever","mesh":{"divisions":[1,1,1]},"solve":true,"wait_ms":1000}),
+    );
+    for (axis, at, direction, right, up) in [
+        ("x", 40., "x+", 1, 2),
+        ("y", 5., "y-", 0, 2),
+        ("z", 5., "z+", 0, 1),
+    ] {
+        let (image, numeric) = cut(&mut c, &run["job_id"], axis, at);
+        let d = &image.data;
+        assert_eq!(d["direction"], direction);
+        let sample = |point: &Value| {
+            let offset = |i: usize| {
+                (point["xyz_mm"][i].as_f64().unwrap() - d["center_mm"][i].as_f64().unwrap())
+                    / d["mm_per_pixel"].as_f64().unwrap()
+            };
+            let x = d["center_px"][0].as_f64().unwrap() + offset(right);
+            let y = d["center_px"][1].as_f64().unwrap() - offset(up);
+            image.pixel(x as usize, y as usize)
+        };
+        assert_eq!(sample(&numeric["max"]), [203, 48, 47]);
+        let [red, _, blue] = sample(&numeric["min"]);
+        assert!(red < 80 && blue > 140);
+    }
 }
 
 #[test]
@@ -187,6 +276,7 @@ fn each_face_triangle_uses_its_own_tetrahedrons_constant_stress() {
 fn reject_ambiguous_sources_expensive_options_and_edge_on_views() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
+    let plane = json!({"axis":"z","at_mm":0});
     for args in [
         json!({}),
         json!({"study_id":"s"}),
@@ -201,6 +291,19 @@ fn reject_ambiguous_sources_expensive_options_and_edge_on_views() {
         json!({"study_id":"s","expected_revision":1,"direction":"unknown"}),
         json!({"study_id":"s","expected_revision":1,"width":100000}),
         json!({"study_id":"s","expected_revision":1,"path":"image.png"}),
+        json!({"study_id":"s","expected_revision":1,"section":plane}),
+        json!({"section":plane}),
+        json!({"job_id":"j","section":plane,"study_id":"s"}),
+        json!({"job_id":"j","section":plane,"expected_revision":1}),
+        json!({"job_id":"j","section":plane,"face":"x+"}),
+        json!({"job_id":"j","section":plane,"field":"displacement_mm"}),
+        json!({"job_id":"j","section":plane,"direction":"iso"}),
+        json!({"job_id":"j","section":plane,"deformation_scale":1}),
+        json!({"job_id":"j","section":{"axis":"x"}}),
+        json!({"job_id":"j","section":{"at_mm":0}}),
+        json!({"job_id":"j","section":{"axis":"w","at_mm":0}}),
+        json!({"job_id":"j","section":{"axis":"z","at_mm":"0"}}),
+        json!({"job_id":"j","section":{"axis":"z","at_mm":0,"path":"image.png"}}),
     ] {
         c.error("view", args, "invalid_input");
     }
@@ -217,6 +320,45 @@ fn reject_ambiguous_sources_expensive_options_and_edge_on_views() {
         &mut c,
         json!({"study_id":thin["study_id"],"expected_revision":1,"direction":"y-"}),
     );
+}
+
+#[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT"]
+fn section_exposes_a_bore_hidden_by_the_solid_end_face() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut c = Client::spawn(&[&examples]);
+    let mut run = c.ok(
+        "study_open",
+        json!({"study_path":"plate.json","solve":true}),
+    );
+    while run["state"] == "running" {
+        run = c.ok("job", json!({"job_id":run["job_id"],"wait_ms":1000}));
+    }
+    let job = &run["job_id"];
+    let outside = view(
+        &mut c,
+        json!({"job_id":job,"field":"von_mises_mpa","direction":"x+"}),
+    );
+    let (slice, _) = cut(&mut c, job, "x", 20.);
+    assert!((slice.data["area_mm2"].as_f64().unwrap() - 96.).abs() < 1.);
+    let bore = c.ok(
+        "results",
+        json!({"job_id":job,"table":"elements","point_mm":slice.data["center_mm"]}),
+    );
+    assert_eq!(bore["total"], 0);
+    let (x, y) = (slice.width / 2, slice.height / 2 - 16);
+    let background = slice.pixel(0, 0);
+    assert_ne!(outside.pixel(x, y), background);
+    assert_ne!(slice.pixel(x - 180, y), background);
+    assert_ne!(slice.pixel(x + 180, y), background);
+    // Both strips stop at the bore, leaving an 8 mm gap through the full depth.
+    for row in y - 80..y + 80 {
+        assert_eq!(slice.pixel(x, row), background);
+    }
+    let (plan, _) = cut(&mut c, job, "z", 3.);
+    let y = plan.height / 2 - 16;
+    assert_eq!(plan.pixel(x, y), background);
+    assert_ne!(plan.pixel(x, y + 100), background);
 }
 
 #[test]

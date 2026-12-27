@@ -46,10 +46,18 @@ impl Frame {
                 max = max.max(p);
             }
         }
+        if max.z <= min.z {
+            return Err(invalid_view());
+        }
+        Self::from_bounds(min, max)
+    }
+
+    /// A plane cut has zero depth. Both kinds of view need two visible spans.
+    pub fn from_bounds(min: DVec3, max: DVec3) -> Result<Self> {
         let span = max - min;
         let scale = ((WIDTH - 72) as f64 / span.x).min(544. / span.y);
         if !span.is_finite()
-            || span.min_element() <= 0.
+            || span.x.min(span.y) <= 0.
             || !scale.is_finite()
             || span.x.min(span.y) * scale < 2.
             || span.z * scale > 1e12
@@ -82,6 +90,20 @@ impl Frame {
         1. / self.scale
     }
 
+    pub fn center_px(&self) -> [f64; 2] {
+        [WIDTH as f64 / 2., TOP as f64 + self.height as f64 / 2.]
+    }
+
+    fn screen(&self, points: [DVec3; 3]) -> [DVec3; 3] {
+        points.map(|p| (p - self.min) * self.scale * 2. + self.offset)
+    }
+
+    /// Use one face ID so only material/void boundaries get outlines.
+    /// A flat section needs the exact legend color without surface lighting.
+    pub fn draw_cut(&mut self, points: [DVec3; 3], value: f64) -> Result<()> {
+        self.fill(self.screen(points), 0, palette(value), None, 1.)
+    }
+
     pub fn draw(
         &mut self,
         points: [DVec3; 3],
@@ -89,7 +111,7 @@ impl Frame {
         selected: bool,
         values: Option<[f64; 3]>,
     ) -> Result<()> {
-        let points = points.map(|p| (p - self.min) * self.scale * 2. + self.offset);
+        let points = self.screen(points);
         let [a, b, c] = points;
         let n = (b - a).cross(c - a);
         if n.z.abs() < 1e-12 {
@@ -102,6 +124,17 @@ impl Frame {
         } else {
             mix([57, 82, 110], [208, 227, 242], light)
         };
+        self.fill(points, face, solid, values, light)
+    }
+
+    fn fill(
+        &mut self,
+        points: [DVec3; 3],
+        face: u32,
+        solid: Color,
+        values: Option<[f64; 3]>,
+        light: f64,
+    ) -> Result<()> {
         let scalars = values.unwrap_or_default();
         let mut vertices: [DVec4; 3] = std::array::from_fn(|i| points[i].extend(scalars[i]));
         vertices.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
