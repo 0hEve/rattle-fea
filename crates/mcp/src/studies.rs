@@ -520,6 +520,13 @@ fn patch(mut study: Study, args: &Value) -> Result<Study> {
     // Apply the same wire bounds to imported JSON, including discovery-only studies.
     schema::validate_study(&data)?;
     let mut candidate: Study = serde_json::from_value(data)?;
+    // Reclassifying STL patches can reuse an ID for a different surface.
+    if matches!(study.geometry, Geometry::Stl { .. })
+        && study.mesh.feature_angle_deg != candidate.mesh.feature_angle_deg
+        && args["mesh"].get("face_sizes").is_none()
+    {
+        candidate.mesh.face_sizes.clear();
+    }
     if !matches!(study.geometry, Geometry::Block { .. })
         && study.mesh != candidate.mesh
         && (!study.constraints.is_empty() || !study.loads.is_empty())

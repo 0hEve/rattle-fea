@@ -143,9 +143,17 @@ fn definitions() -> Vec<Value> {
         variant("step", json!({"path":path}), &["path"]),
         variant("stl", json!({"path":path,"scale_to_mm":positive}),&["path","scale_to_mm"])
     ]});
+    let length = json!({"type":"number","minimum":1e-9,"maximum":1e9});
+    let face_size = object(
+        json!({"face":text("step:2147483647".len()),"size_mm":length,"distance_mm":length}),
+        &["face", "size_mm", "distance_mm"],
+    );
+    let mut face_sizes = array(face_size, 0, rattle_core::MAX_FACE_SIZES);
+    face_sizes["description"] = json!("Replace local STEP/STL sizes, or clear with []. Use each current face ID once. Set min_size_mm <= size_mm < global size_mm. Spacing returns to the global target at distance_mm. Overlaps use the smallest target. A changed STL feature angle clears inherited sizes.");
     let mesh = object(
         json!({
             "size_mm":positive,"min_size_mm":nullable(positive.clone()),
+            "face_sizes":face_sizes,
             "divisions":nullable(array(integer(1,rattle_core::MAX_NODES as u64),3,3)),
             "curvature_samples":integer(0,rattle_core::MAX_NODES as u64),"feature_angle_deg":{"type":"number","exclusiveMinimum":0,"maximum":180},"optimize":boolean,
             "max_nodes":integer(1,rattle_core::MAX_NODES as u64)

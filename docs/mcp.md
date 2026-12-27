@@ -159,6 +159,14 @@ commit. The default is to commit.
   clears previous divisions. Use `null` to clear `divisions` or `min_size_mm`.
   [CAD sizing](cad.md) also supports `curvature_samples`, `feature_angle_deg`
   and `optimize`. Each mesh is capped at `max_nodes`, at most 1,000,000.
+- On STEP and STL, `study_open` and `study_edit` accept [local sizes](local-sizing.md)
+  for up to 32 distinct faces. For example, add
+  `"face_sizes":[{"face":"step:7","size_mm":0.5,"distance_mm":4}]` to `mesh`
+  to target 0.5 mm on that face and return to the global size 4 mm away.
+  Supply the entire list to replace it or `[]` to clear it. Changing the STL
+  feature angle clears inherited sizes unless you supply a replacement list.
+  Local sizing disables Gmsh’s automatic boundary size propagation, so
+  unselected areas can be coarser. Recheck them with `faces`.
 - Constraints and loads replace their respective arrays. Each accepts up to
   256 entries. Supply both when starting from a blank setup or clearing it.
   `lock` follows global X, Y, Z. A force is the total in N distributed over
@@ -257,7 +265,8 @@ For CAD, `study_json` includes [geometric checks](cad.md#saved-face-checks)
 for the current supports and surface loads. If a saved ID now describes a
 different surface, `study_open` returns `reselect_faces` before starting a
 solve. Reopen for inspection with
-`{"study_path":"bar.json","constraints":[],"loads":[]}`. Query `faces`,
+`{"study_path":"bar.json","constraints":[],"loads":[]}`. If the study also
+has stale local sizes, include `"mesh":{"face_sizes":[]}`. Query `faces`,
 apply the confirmed setup with `study_edit` (including any gravity load),
 then save a new study. Editing a force magnitude alone keeps its face check.
 
