@@ -398,6 +398,36 @@ fn numeric_pages_are_bounded_contiguous_and_match_probes_and_exports() {
 }
 
 #[test]
+fn binary_vtu_uses_the_solved_job_and_the_same_workspace_guards() {
+    let parent = tempdir().unwrap();
+    let dir = tempfile::tempdir_in(parent.path()).unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let job = axial(&mut c);
+    let mut args = json!({"job_id":job["job_id"],"format":"vtu_binary","path":"bar.vtu"});
+    let saved = c.ok("write", args.clone());
+    let path = dir.path().join("bar.vtu");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(saved["bytes"], bytes.len());
+    assert_eq!(saved["format"], "vtu_binary");
+    assert_eq!(saved["revision"], job["revision"]);
+    let marker = b"<AppendedData encoding=\"raw\">\n_";
+    assert!(bytes.windows(marker.len()).any(|w| w == marker));
+    fs::write(&path, "keep me").unwrap();
+    c.error("write", args.clone(), "file_error");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep me");
+    args["overwrite"] = json!(true);
+    c.ok("write", args.clone());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    args["overwrite"] = json!(false);
+    for bad in ["bar.csv", "bar.json", "../outside.vtu"] {
+        args["path"] = json!(bad);
+        c.error("write", args.clone(), "file_error");
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(!parent.path().join("outside.vtu").exists());
+}
+
+#[test]
 fn late_job_trace_matches_core_callbacks_and_the_final_equilibrium_check() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);

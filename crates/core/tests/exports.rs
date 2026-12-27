@@ -1,4 +1,6 @@
-use rattle_core::{write_elements_csv, write_nodes_csv, write_vtu, Mesh, Solution, Summary};
+use rattle_core::{
+    write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binary, Mesh, Solution, Summary,
+};
 use std::io::{self, Write};
 
 // Two tetrahedra on opposite sides of the XY plane. The different shear values
@@ -109,6 +111,65 @@ fn vtu_preserves_point_and_cell_data_and_tetrahedral_topology() {
     assert_eq!(array(topology, "types", 1), [10., 10.]);
 }
 
+#[test]
+fn binary_vtu_has_exact_offsets_lengths_types_and_values_for_every_array() {
+    let (mesh, mut solution) = fixture();
+    solution.reactions[1][2] = -0.0;
+    let mut ascii = Vec::new();
+    write_vtu(&mut ascii, &mesh, &solution).unwrap();
+    let ascii = String::from_utf8(ascii).unwrap();
+    let mut binary = Vec::new();
+    write_vtu_binary(&mut binary, &mesh, &solution).unwrap();
+    let marker = b"<AppendedData encoding=\"raw\">\n_";
+    let start = binary
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let header = std::str::from_utf8(&binary[..start]).unwrap();
+    assert!(header.contains(r#"header_type="UInt64" byte_order="LittleEndian""#));
+    assert!(header.contains(r#"<Piece NumberOfPoints="5" NumberOfCells="2">"#));
+    assert!(header.contains(r#"Scalars="displacement_magnitude_mm" Vectors="displacement_mm""#));
+    assert!(header.contains(r#"Scalars="von_mises_mpa" Tensors="stress_mpa""#));
+    assert_eq!(header.matches("<DataArray ").count(), 11);
+    let data = &binary[start + marker.len()..];
+    let mut offset = 0;
+    for (name, kind, components) in [
+        ("node_id", "Int64", 1),
+        ("displacement_mm", "Float64", 3),
+        ("displacement_magnitude_mm", "Float64", 1),
+        ("reaction_n", "Float64", 3),
+        ("element_id", "Int64", 1),
+        ("von_mises_mpa", "Float64", 1),
+        ("stress_mpa", "Float64", 9),
+        ("position_mm", "Float64", 3),
+        ("connectivity", "Int64", 1),
+        ("offsets", "Int64", 1),
+        ("types", "UInt8", 1),
+    ] {
+        assert!(header.contains(&format!(
+            r#"<DataArray type="{kind}" Name="{name}" NumberOfComponents="{components}" format="appended" offset="{offset}"/>"#
+        )), "{name}");
+        let values = array(&ascii, name, components);
+        let bytes = values.len() * if kind == "UInt8" { 1 } else { 8 };
+        assert_eq!(
+            &data[offset..offset + 8],
+            &(bytes as u64).to_le_bytes(),
+            "{name}"
+        );
+        offset += 8;
+        for value in values {
+            let expected = match kind {
+                "UInt8" => vec![value as u8],
+                "Int64" => (value as i64).to_le_bytes().to_vec(),
+                _ => value.to_le_bytes().to_vec(),
+            };
+            assert_eq!(&data[offset..offset + expected.len()], expected, "{name}");
+            offset += expected.len();
+        }
+    }
+    assert_eq!(&data[offset..], b"\n</AppendedData>\n</VTKFile>\n");
+}
+
 fn csv(bytes: &[u8], header: &str) -> Vec<Vec<f64>> {
     let mut lines = std::str::from_utf8(bytes).unwrap().lines();
     assert_eq!(lines.next(), Some(header));
@@ -151,6 +212,7 @@ fn csv_is_numeric_with_full_precision_locations_connectivity_and_raw_results() {
 fn rejected(mesh: &Mesh, solution: &Solution, expected: &str) {
     for result in [
         write_vtu(io::sink(), mesh, solution),
+        write_vtu_binary(io::sink(), mesh, solution),
         write_nodes_csv(io::sink(), mesh, solution),
         write_elements_csv(io::sink(), mesh, solution),
     ] {
@@ -179,11 +241,13 @@ fn nonfinite_data_returns_errors() {
     let (mesh, mut solution) = fixture();
     solution.reactions[1][1] = f64::NAN;
     assert!(write_vtu(io::sink(), &mesh, &solution).is_err());
+    assert!(write_vtu_binary(io::sink(), &mesh, &solution).is_err());
     assert!(write_nodes_csv(io::sink(), &mesh, &solution).is_err());
     solution.reactions[1][1] = 0.;
     solution.stress[0][5] = f64::INFINITY;
     assert!(write_elements_csv(io::sink(), &mesh, &solution).is_err());
     assert!(write_vtu(io::sink(), &mesh, &solution).is_err());
+    assert!(write_vtu_binary(io::sink(), &mesh, &solution).is_err());
 }
 
 #[derive(Default)]
@@ -214,6 +278,7 @@ fn streams_in_chunks_and_propagates_final_flush_errors() {
         ..Probe::default()
     };
     assert!(write_vtu(&mut probe, &mesh, &solution).is_err());
+    assert!(write_vtu_binary(&mut probe, &mesh, &solution).is_err());
     assert!(write_nodes_csv(&mut probe, &mesh, &solution).is_err());
     assert!(write_elements_csv(&mut probe, &mesh, &solution).is_err());
     mesh.tets.resize(10_000, mesh.tets[0]);
@@ -222,4 +287,10 @@ fn streams_in_chunks_and_propagates_final_flush_errors() {
     write_vtu(&mut probe, &mesh, &solution).unwrap();
     assert!(probe.writes > 5);
     assert!(probe.max_chunk <= 64 * 1024);
+    let mut probe = Probe::default();
+    write_vtu_binary(&mut probe, &mesh, &solution).unwrap();
+    assert!(probe.writes > 5);
+    assert!(probe.max_chunk <= 64 * 1024);
+    let mut limited = vec![0; 96 * 1024];
+    assert!(write_vtu_binary(limited.as_mut_slice(), &mesh, &solution).is_err());
 }

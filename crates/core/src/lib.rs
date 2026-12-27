@@ -259,7 +259,7 @@ pub mod serial;
 pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
-pub use export::{write_elements_csv, write_nodes_csv, write_vtu};
+pub use export::{write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binary};
 pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use mesh::{build_mesh, mesh_stats};

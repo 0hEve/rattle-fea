@@ -11,13 +11,14 @@ pub enum Export {
     Nodes,
     Elements,
     Vtu,
+    VtuBinary,
 }
 
 impl Export {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Nodes | Self::Elements => "csv",
-            Self::Vtu => "vtu",
+            Self::Vtu | Self::VtuBinary => "vtu",
         }
     }
 
@@ -26,6 +27,7 @@ impl Export {
             Self::Nodes => "Nodes",
             Self::Elements => "Elements",
             Self::Vtu => "Volume mesh",
+            Self::VtuBinary => "Binary volume mesh",
         }
     }
 }
@@ -179,6 +181,7 @@ impl Work {
                         rattle_core::write_elements_csv(&mut out, &mesh, &solution)?
                     }
                     Export::Vtu => rattle_core::write_vtu(&mut out, &mesh, &solution)?,
+                    Export::VtuBinary => rattle_core::write_vtu_binary(&mut out, &mesh, &solution)?,
                 }
                 out.flush()?;
                 Ok(Output::File(file, path))

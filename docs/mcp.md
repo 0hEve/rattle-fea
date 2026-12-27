@@ -344,9 +344,13 @@ The returned byte count is for the published file.
 | Output | Arguments |
 | --- | --- |
 | Study JSON | `{"format":"study_json","study_id":"STUDY","expected_revision":2,"path":"bar.json"}` |
-| ParaView grid | `{"format":"vtu","job_id":"JOB","path":"bar.vtu"}` |
+| ASCII ParaView grid | `{"format":"vtu","job_id":"JOB","path":"bar.vtu"}` |
+| Binary ParaView grid | `{"format":"vtu_binary","job_id":"JOB","path":"bar-fast.vtu"}` |
 | Nodal CSV | `{"format":"nodes_csv","job_id":"JOB","path":"nodes.csv"}` |
 | Element CSV | `{"format":"elements_csv","job_id":"JOB","path":"elements.csv"}` |
+
+Both VTU formats include the [same fields and mesh order](cli.md#read-and-export-a-solution).
+Use `vtu_binary` to stream raw, uncompressed arrays at full precision.
 
 The study file is the core `Study` JSON with no server wrapper or result
 arrays. Reopening creates a new ID at revision 1. CAD files remain external.
