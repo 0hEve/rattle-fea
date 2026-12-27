@@ -8,6 +8,7 @@ use std::{
 };
 
 use rattle_core::{self as core, Cancel, Solution};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::{
@@ -20,6 +21,8 @@ use crate::{
 const MAX_JOBS: usize = 16;
 const MAX_JOB_NODES: usize = 2 * core::MAX_NODES;
 const MAX_KEYS: usize = 256;
+// Even full-width numbers fit well inside the 24 KiB row budget.
+pub const MAX_TRACE_SAMPLES: usize = 128;
 
 #[derive(Default)]
 pub struct Jobs {
@@ -194,14 +197,68 @@ pub struct Job {
     complete: Condvar,
 }
 
-enum State {
-    Running {
-        iteration: usize,
-        relative_residual: Option<f64>,
-    },
+struct State {
+    phase: Phase,
+    trace: Trace,
+}
+
+#[derive(Clone)]
+enum Phase {
+    Running,
     Cancelled,
     Failed(String),
     Succeeded(Arc<Solution>),
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Sample {
+    iteration: usize,
+    elapsed_ms: f64,
+    relative_residual: f64,
+}
+
+#[derive(Clone, Default)]
+struct Trace {
+    samples: Vec<Sample>,
+    stride: usize,
+}
+
+impl Trace {
+    fn record(&mut self, iteration: usize, elapsed: Duration, relative_residual: f64) {
+        let sample = Sample {
+            iteration,
+            elapsed_ms: elapsed.as_nanos() as f64 / 1_000_000.0,
+            relative_residual,
+        };
+        let n = self.samples.len();
+        if let Some(last) = self.samples.last() {
+            if iteration < last.iteration {
+                return;
+            }
+            // Replace the provisional endpoint until it spans a full stride.
+            // A final equilibrium check can also correct the same iteration.
+            if iteration == last.iteration
+                || (n > 1 && last.iteration - self.samples[n - 2].iteration < self.stride)
+            {
+                self.samples[n - 1] = sample;
+                return;
+            }
+        }
+        if n == MAX_TRACE_SAMPLES {
+            // Keep every other sample, starting with the first, in place.
+            for i in 1..n / 2 {
+                self.samples[i] = self.samples[2 * i];
+            }
+            self.samples.truncate(n / 2);
+            self.stride = 2 * self.stride.max(1);
+        }
+        self.samples.push(sample);
+    }
+
+    fn attach(&self, data: &mut Value) {
+        data["trace"] = json!(self.samples);
+        data["trace_downsampled"] = json!(self.stride > 1);
+    }
 }
 
 impl Job {
@@ -210,9 +267,9 @@ impl Job {
             id: handle("job"),
             snapshot,
             cancel: Cancel::new(false),
-            state: Mutex::new(State::Running {
-                iteration: 0,
-                relative_residual: None,
+            state: Mutex::new(State {
+                phase: Phase::Running,
+                trace: Trace::default(),
             }),
             complete: Condvar::new(),
         });
@@ -220,25 +277,35 @@ impl Job {
         thread::Builder::new()
             .name("rattle-solve".into())
             .spawn(move || {
+                let start = Instant::now();
                 let input = &worker.snapshot;
                 let progress = |iteration, relative_residual| {
-                    *worker.state.lock().unwrap() = State::Running {
+                    let elapsed = start.elapsed();
+                    worker.state.lock().unwrap().trace.record(
                         iteration,
-                        relative_residual: Some(relative_residual),
-                    };
+                        elapsed,
+                        relative_residual,
+                    );
                 };
                 let outcome = std::panic::catch_unwind(|| {
                     core::solve(&input.model.mesh, &input.study, &worker.cancel, &progress)
                 });
+                let elapsed = start.elapsed();
                 let mut state = worker.state.lock().unwrap();
-                *state = if worker.cancel.load(Ordering::Relaxed) {
-                    State::Cancelled
+                state.phase = if worker.cancel.load(Ordering::Relaxed) {
+                    Phase::Cancelled
                 } else {
                     match outcome {
-                        Ok(Ok(solution)) => State::Succeeded(Arc::new(solution)),
-                        Ok(Err(error)) => State::Failed(format!("{error:#}")),
+                        Ok(Ok(solution)) => {
+                            let s = &solution.summary;
+                            state
+                                .trace
+                                .record(s.iterations, elapsed, s.relative_residual);
+                            Phase::Succeeded(Arc::new(solution))
+                        }
+                        Ok(Err(error)) => Phase::Failed(format!("{error:#}")),
                         Err(_) => {
-                            State::Failed("Solver worker panicked. See stderr for details.".into())
+                            Phase::Failed("Solver worker panicked. See stderr for details.".into())
                         }
                     }
                 };
@@ -255,14 +322,14 @@ impl Job {
     }
 
     fn active(&self) -> bool {
-        matches!(*self.state.lock().unwrap(), State::Running { .. })
+        matches!(self.state.lock().unwrap().phase, Phase::Running)
     }
 
     fn reusable(&self) -> bool {
         !self.cancel.load(Ordering::Relaxed)
             && matches!(
-                *self.state.lock().unwrap(),
-                State::Running { .. } | State::Succeeded(_)
+                self.state.lock().unwrap().phase,
+                Phase::Running | Phase::Succeeded(_)
             )
     }
 
@@ -272,9 +339,9 @@ impl Job {
     }
 
     pub fn solution(&self) -> Result<Arc<Solution>> {
-        match &*self.state.lock().unwrap() {
-            State::Succeeded(solution) => Ok(solution.clone()),
-            State::Failed(message) => Err(self.failed(message)),
+        match &self.state.lock().unwrap().phase {
+            Phase::Succeeded(solution) => Ok(solution.clone()),
+            Phase::Failed(message) => Err(self.failed(message)),
             _ => Err(Failure::new(
                 "result_unavailable",
                 "Job has no completed solution",
@@ -324,66 +391,131 @@ impl Job {
         let mut last = 0;
         let mut next_progress = Instant::now();
         let mut state = self.state.lock().unwrap();
-        if args["cancel"] == true && matches!(*state, State::Running { .. }) {
+        if args["cancel"] == true && matches!(state.phase, Phase::Running) {
             self.cancel.store(true, Ordering::Relaxed);
         }
-        let mut data = loop {
-            match &*state {
-                State::Running {
-                    iteration,
-                    relative_residual,
-                } => {
-                    call.check()?;
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break json!({"state":if self.cancel.load(Ordering::Relaxed) {"cancelling"} else {"running"},
-                            "iteration":iteration,"relative_residual":relative_residual});
-                    }
-                    if *iteration > last && Instant::now() >= next_progress {
-                        next_progress = Instant::now() + Duration::from_millis(100);
-                        last = *iteration;
-                        let residual = relative_residual.unwrap();
-                        drop(state);
-                        call.progress(last, residual);
-                        state = self.state.lock().unwrap();
-                        continue;
-                    }
-                    state = self
-                        .complete
-                        .wait_timeout(state, remaining.min(Duration::from_millis(100)))
-                        .unwrap()
-                        .0;
+        while matches!(state.phase, Phase::Running) {
+            call.check()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if let Some(point) = state
+                .trace
+                .samples
+                .last()
+                .copied()
+                .filter(|p| p.iteration > last && Instant::now() >= next_progress)
+            {
+                next_progress = Instant::now() + Duration::from_millis(100);
+                last = point.iteration;
+                drop(state);
+                call.progress(last, point.relative_residual);
+                state = self.state.lock().unwrap();
+                continue;
+            }
+            state = self
+                .complete
+                .wait_timeout(state, remaining.min(Duration::from_millis(100)))
+                .unwrap()
+                .0;
+        }
+        // Take one consistent snapshot. Never serialize or write stdout under the lock.
+        let phase = state.phase.clone();
+        let latest = state.trace.samples.last().copied();
+        let trace = (args["trace"] == true).then(|| state.trace.clone());
+        drop(state);
+        let mut data = match phase {
+            Phase::Running => json!({
+                "state":if self.cancel.load(Ordering::Relaxed) {"cancelling"} else {"running"},
+                "iteration":latest.map_or(0, |p| p.iteration),
+                "relative_residual":latest.map(|p| p.relative_residual)
+            }),
+            Phase::Cancelled => json!({"state":"cancelled"}),
+            Phase::Failed(message) => {
+                let mut failure = self.failed(&message);
+                if let Some(trace) = trace {
+                    trace.attach(&mut failure.0);
                 }
-                State::Cancelled => break json!({"state":"cancelled"}),
-                State::Failed(message) => return Err(self.failed(message)),
-                State::Succeeded(solution) => {
-                    let solution = solution.clone();
-                    drop(state);
-                    let s = &solution.summary;
-                    if wait_ms > 0 && s.iterations > last {
-                        call.progress(s.iterations, s.relative_residual);
-                    }
-                    let mesh = &self.snapshot.model.mesh;
-                    let mut summary = json!(s);
-                    crate::add_warnings(&mut summary, s.warnings.iter());
-                    summary["nodes"] = json!(mesh.nodes.len());
-                    summary["elements"] = json!(mesh.tets.len());
-                    summary["relative_tolerance"] =
-                        json!(self.snapshot.study.solver.relative_tolerance);
-                    summary["max_displacement_position_mm"] =
-                        json!(mesh.nodes[s.max_displacement_node]);
-                    summary["max_displacement_vector_mm"] =
-                        json!(solution.displacement[s.max_displacement_node]);
-                    summary["stress_at_max_von_mises_mpa"] =
-                        results::tensor(solution.stress[s.max_von_mises_element]);
-                    summary["max_von_mises_centroid_mm"] =
-                        json!(results::centroid(mesh, s.max_von_mises_element));
-                    summary["stress_location"] = json!("constant per tetrahedron, unaveraged");
-                    break json!({"state":"succeeded","summary":summary});
+                return Err(failure);
+            }
+            Phase::Succeeded(solution) => {
+                let s = &solution.summary;
+                if wait_ms > 0 && s.iterations > last {
+                    call.progress(s.iterations, s.relative_residual);
                 }
+                let mesh = &self.snapshot.model.mesh;
+                let mut summary = json!(s);
+                crate::add_warnings(&mut summary, s.warnings.iter());
+                summary["nodes"] = json!(mesh.nodes.len());
+                summary["elements"] = json!(mesh.tets.len());
+                summary["relative_tolerance"] =
+                    json!(self.snapshot.study.solver.relative_tolerance);
+                summary["max_displacement_position_mm"] =
+                    json!(mesh.nodes[s.max_displacement_node]);
+                summary["max_displacement_vector_mm"] =
+                    json!(solution.displacement[s.max_displacement_node]);
+                summary["stress_at_max_von_mises_mpa"] =
+                    results::tensor(solution.stress[s.max_von_mises_element]);
+                summary["max_von_mises_centroid_mm"] =
+                    json!(results::centroid(mesh, s.max_von_mises_element));
+                summary["stress_location"] = json!("constant per tetrahedron, unaveraged");
+                json!({"state":"succeeded","summary":summary})
             }
         };
+        if let Some(trace) = trace {
+            trace.attach(&mut data);
+        }
         self.identify(&mut data);
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_trace_preserves_samples_across_the_whole_run() {
+        let mut trace = Trace::default();
+        for i in 0..50_000 {
+            trace.record(i, Duration::from_micros(i as u64), 1.0 / (i + 1) as f64);
+            assert!(trace.samples.len() <= MAX_TRACE_SAMPLES);
+            assert_eq!(trace.samples[0].iteration, 0);
+            assert_eq!(trace.samples.last().unwrap().iteration, i);
+        }
+        assert!(trace.samples.len() >= MAX_TRACE_SAMPLES / 2);
+        for (index, point) in trace.samples.iter().enumerate() {
+            assert_eq!(point.iteration, (index * trace.stride).min(49_999));
+            assert_eq!(point.elapsed_ms, point.iteration as f64 / 1000.0);
+            assert_eq!(point.relative_residual, 1.0 / (point.iteration + 1) as f64);
+        }
+        // A corrected final residual replaces the endpoint, even off stride.
+        let n = trace.samples.len();
+        trace.record(49_999, Duration::from_millis(55), 1e-9);
+        trace.record(49_998, Duration::from_millis(56), 0.1);
+        assert_eq!(trace.samples.len(), n);
+        let mut data = json!({});
+        trace.attach(&mut data);
+        assert_eq!(data["trace_downsampled"], true);
+        assert_eq!(
+            data["trace"][n - 1],
+            json!({
+                "iteration":49_999, "elapsed_ms":55.0, "relative_residual":1e-9
+            })
+        );
+    }
+
+    #[test]
+    fn full_trace_leaves_room_for_the_summary_even_with_wide_numbers() {
+        let mut trace = Trace::default();
+        for i in (0..MAX_TRACE_SAMPLES).rev() {
+            trace.record(usize::MAX - i, Duration::MAX, f64::MAX);
+        }
+        let mut data = json!({});
+        trace.attach(&mut data);
+        assert_eq!(data["trace_downsampled"], false);
+        assert_eq!(data["trace"].as_array().unwrap().len(), MAX_TRACE_SAMPLES);
+        assert!(data.to_string().len() < 24 * 1024);
     }
 }

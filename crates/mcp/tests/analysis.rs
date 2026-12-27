@@ -398,6 +398,60 @@ fn numeric_pages_are_bounded_contiguous_and_match_probes_and_exports() {
 }
 
 #[test]
+fn late_job_trace_matches_core_callbacks_and_the_final_equilibrium_check() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok(
+        "study_open",
+        json!({"preset":"cantilever","request_key":"graph","solve":true,"wait_ms":0}),
+    );
+    assert!(run.get("trace").is_none());
+    let job = finish(&mut c, run);
+    let id = &job["job_id"];
+    let plain = c.ok("job", json!({"job_id":id}));
+    assert_eq!(plain["state"], "succeeded");
+    assert!(plain.to_string().len() < 4096);
+    assert!(plain.get("trace").is_none() && plain.get("trace_downsampled").is_none());
+    assert_eq!(plain, c.ok("job", json!({"job_id":id,"trace":false})));
+
+    let graph = c.ok("job", json!({"request_key":"graph","trace":true}));
+    assert_eq!(graph["summary"], plain["summary"]);
+    assert_eq!(graph["trace_downsampled"], false);
+    let points = graph["trace"].as_array().unwrap();
+    let study = rattle_core::Study::default();
+    let mesh = rattle_core::build_mesh(&study.geometry, &study.mesh).unwrap();
+    let callbacks = std::sync::Mutex::new(Vec::new());
+    rattle_core::solve(&mesh, &study, &rattle_core::Cancel::new(false), &|i, r| {
+        callbacks.lock().unwrap().push((i, r));
+    })
+    .unwrap();
+    let expected = callbacks.into_inner().unwrap();
+    assert_eq!(points.len(), expected.len());
+    let mut previous_ms = 0.0;
+    for (point, (i, residual)) in points.iter().zip(expected) {
+        assert_eq!(point["iteration"], i);
+        let ms = point["elapsed_ms"].as_f64().unwrap();
+        assert!(ms >= previous_ms);
+        previous_ms = ms;
+        if i < points.len() - 1 {
+            assert_eq!(point["relative_residual"], residual);
+        }
+    }
+    let last = points.last().unwrap();
+    assert_eq!(last["iteration"], plain["summary"]["iterations"]);
+    assert_eq!(
+        last["relative_residual"],
+        plain["summary"]["relative_residual"]
+    );
+    assert!(previous_ms + 1e-6 >= plain["summary"]["solve_seconds"].as_f64().unwrap() * 1000.);
+    assert_eq!(
+        graph,
+        c.ok("job", json!({"job_id":id,"trace":true,"cancel":true}))
+    );
+    assert_eq!(plain, c.ok("job", json!({"job_id":id})));
+}
+
+#[test]
 fn progress_and_cancellation_use_job_ids_without_leaking_partial_data() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
@@ -418,11 +472,25 @@ fn progress_and_cancellation_use_job_ids_without_leaking_partial_data() {
         "request_key":"cancel-me","solve":true,"wait_ms":0});
     let job = c.ok("study_open", args.clone());
     assert_eq!(job["state"], "running");
-    let cancel = c.ok("job", json!({"request_key":"cancel-me","cancel":true}));
+    let cancel = c.ok(
+        "job",
+        json!({"request_key":"cancel-me","cancel":true,"trace":true}),
+    );
+    assert!(cancel["trace"].is_array());
     let done = finish(&mut c, cancel);
     assert_eq!(done["state"], "cancelled");
     assert_eq!(done["job_id"], job["job_id"]);
     assert_eq!(c.ok("study_open", args)["state"], "cancelled");
+    let stopped = c.ok("job", json!({"job_id":job["job_id"],"trace":true}));
+    assert_eq!(stopped["state"], "cancelled");
+    assert!(stopped["trace"].is_array() && stopped.get("summary").is_none());
+    assert_eq!(
+        stopped,
+        c.ok(
+            "job",
+            json!({"request_key":"cancel-me","trace":true,"cancel":true})
+        )
+    );
     c.error(
         "results",
         json!({"job_id":job["job_id"],"table":"elements"}),
@@ -441,7 +509,19 @@ fn solver_failure_is_actionable_and_replayed_by_key() {
     assert!(failure["job_id"].is_string() && failure["study_id"].is_string());
     let again = c.error("study_open", args, "solve_failed");
     assert_eq!(again, failure);
-    c.error("job", json!({"request_key":"limited"}), "solve_failed");
+    assert_eq!(
+        c.error("job", json!({"request_key":"limited"}), "solve_failed"),
+        failure
+    );
+    let traced = c.error(
+        "job",
+        json!({"request_key":"limited","trace":true}),
+        "solve_failed",
+    );
+    assert_eq!(traced["trace_downsampled"], false);
+    assert_eq!(traced["trace"].as_array().unwrap().len(), 2);
+    assert_eq!(traced["trace"][1]["iteration"], 1);
+    assert_eq!(traced["message"], failure["message"]);
 }
 
 #[test]

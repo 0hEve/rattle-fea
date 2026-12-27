@@ -212,6 +212,26 @@ job ID. New edits leave retained older results tied to their original revision.
   keys are retained until `study_close` or exit. Closing a study requires
   `study_id` and `expected_revision`, and all its jobs must have stopped.
 
+### Plot solver convergence
+
+Call `job` with `trace:true` during a solve or after it finishes. For example,
+to graph the verification bar, use `{"request_key":"bar-1","trace":true}`.
+You can also use `{"job_id":"JOB","trace":true,"wait_ms":500}`. Only `job`
+accepts this option. Omit it for a compact status or summary.
+
+Plot each `trace` entry's `relative_residual` against `elapsed_ms` or
+`iteration`. Time starts when the worker begins, includes solver setup and
+can include fractions of a millisecond. The array is empty until the first
+solver callback. Iterations increase strictly, but residuals can rise.
+On success the last point gives the completion time and the independently
+checked `summary.relative_residual` at `summary.iterations`.
+
+Replace the graph on each poll. The server keeps up to 128 samples per job,
+including the first and latest. When it drops intermediate points to stay
+within that limit, `trace_downsampled` is true. Cancelled jobs keep the
+samples collected so far. For `solve_failed`, read `error.trace` and
+`error.trace_downsampled` alongside the diagnostic.
+
 ## Inspect numbers and export
 
 Use `probe` with `{"job_id":"JOB","field":"ux_mm","face":"x+"}`.
