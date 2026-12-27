@@ -10,5 +10,5 @@
   },
   "constraints": [{"face": "x-", "lock": [true, true, true]}],
   "loads": [{"kind": "force", "face": "x+", "total_n": [1000, 0, 0]}],
-  "solver": {"relative_tolerance": 1e-8, "max_iterations": 5000}
+  "solver": {"relative_tolerance": 1e-10, "max_iterations": 5000}
 }

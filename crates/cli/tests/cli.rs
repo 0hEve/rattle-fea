@@ -149,3 +149,159 @@ fn dangling_output_symlinks_are_not_followed_or_replaced() {
     assert!(link.is_symlink());
     assert!(!dir.join("does-not-exist").exists());
 }
+
+#[test]
+fn inspect_pages_faces_before_selection_and_validate_rejects_bad_studies() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut study: Study = serde_json::from_str(BAR).unwrap();
+    study.constraints.clear();
+    study.loads.clear();
+    fs::write(dir.join("bar.json"), serde_json::to_vec(&study).unwrap()).unwrap();
+    let page = success(&run(dir, &["inspect", "bar.json", "--limit", "2"]));
+    assert_eq!(page["mesh"]["face_count"], 6);
+    assert_eq!(page["next_offset"], 2);
+    let faces = page["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 2);
+    let pull = faces.iter().find(|f| f["id"] == "x+").unwrap();
+    assert_eq!(pull["area_mm2"], 100.);
+    assert_eq!(pull["normal"], serde_json::json!([1., 0., 0.]));
+    assert_eq!(pull["min_mm"][0], 100.);
+    assert_eq!(pull["max_mm"][0], 100.);
+    let last = success(&run(dir, &["inspect", "bar.json", "--offset", "2"]));
+    assert!(last["next_offset"].is_null());
+    assert_eq!(last["faces"].as_array().unwrap().len(), 4);
+    failure(
+        run(dir, &["inspect", "bar.json", "--offset", "7"]),
+        "offset",
+    );
+    failure(run(dir, &["validate", "bar.json"]), "support");
+    fs::write(dir.join("bar.json"), BAR.replace("x+", "stale")).unwrap();
+    failure(
+        run(dir, &["solve", "bar.json", "--vtu", "bad.vtu"]),
+        "stale",
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn validate_and_deck_retain_forces_applied_to_supports() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let mut study: Study = serde_json::from_str(BAR).unwrap();
+    study.loads.push(Load::Force {
+        face: "x-".into(),
+        total_n: [0., -50., 0.],
+    });
+    fs::write(dir.join("bar.json"), serde_json::to_vec(&study).unwrap()).unwrap();
+    let check = success(&run(dir, &["validate", "bar.json"]));
+    assert_eq!(check["valid"], true);
+    assert_eq!(check["locked_dofs"], 75);
+    assert_eq!(check["loaded_nodes"], 50);
+    let deck = run(dir, &["deck", "bar.json"]);
+    assert!(
+        deck.status.success(),
+        "{}",
+        String::from_utf8_lossy(&deck.stderr)
+    );
+    let mut lines = std::str::from_utf8(&deck.stdout).unwrap().lines();
+    let numbers = |line: &str| {
+        line.split_whitespace()
+            .map(|s| s.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        numbers(lines.next().unwrap()),
+        [1025., 3840., 200000., 0., 1e-10, 5000.]
+    );
+    let mut total = [0.; 3];
+    for _ in 0..1025 {
+        let row = numbers(lines.next().unwrap());
+        assert_eq!(row.len(), 9);
+        assert_eq!(row[3..6], if row[0] == 0. { [1.; 3] } else { [0.; 3] });
+        if row[0] == 0. {
+            assert!(row[7] < 0.);
+        }
+        for axis in 0..3 {
+            total[axis] += row[6 + axis];
+        }
+    }
+    assert!((total[0] - 1000.).abs() < 1e-10);
+    assert!((total[1] + 50.).abs() < 1e-10);
+    for _ in 0..3840 {
+        let ids: Vec<_> = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .map(|s| s.parse::<usize>().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert!(ids.iter().all(|&id| id < 1025));
+    }
+    assert!(lines.next().is_none());
+}
+
+#[test]
+fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::write(dir.join("bar.json"), BAR).unwrap();
+    let output = run(
+        dir,
+        &[
+            "solve",
+            "bar.json",
+            "--summary",
+            "result.json",
+            "--vtu",
+            "result.vtu",
+            "--nodes-csv",
+            "nodes.csv",
+            "--elements-csv",
+            "elements.csv",
+        ],
+    );
+    let result = success(&output);
+    let progress = String::from_utf8_lossy(&output.stderr);
+    assert!(progress.contains("Iteration") && progress.contains("Solved in"));
+    assert_eq!(fs::read(dir.join("result.json")).unwrap(), output.stdout);
+    assert!(output.stdout.len() < 4096);
+    assert_eq!(result["mesh"]["nodes"], 1025);
+    assert_eq!(result["mesh"]["elements"], 3840);
+    let summary = &result["summary"];
+    assert!(summary["relative_residual"].as_f64().unwrap() <= 1e-10);
+    assert!((summary["max_displacement_mm"].as_f64().unwrap() - 0.005).abs() < 5e-9);
+    assert!((summary["max_von_mises_mpa"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    assert!((summary["reaction_n"][0].as_f64().unwrap() + 1000.).abs() < 1e-3);
+    assert_eq!(summary["max_displacement_position_mm"][0], 100.);
+    assert!(
+        result["solve_wall_seconds"].as_f64().unwrap()
+            >= summary["solve_seconds"].as_f64().unwrap()
+    );
+    assert!(fs::read_to_string(dir.join("result.vtu"))
+        .unwrap()
+        .contains(r#"NumberOfPoints="1025" NumberOfCells="3840""#));
+    assert_eq!(
+        fs::read_to_string(dir.join("nodes.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        1026
+    );
+    let elements = fs::read_to_string(dir.join("elements.csv")).unwrap();
+    assert_eq!(elements.lines().count(), 3841);
+    let peak = summary["max_von_mises_element"].as_u64().unwrap() as usize;
+    let row: Vec<f64> = elements
+        .lines()
+        .nth(peak + 1)
+        .unwrap()
+        .split(',')
+        .map(|s| s.parse().unwrap())
+        .collect();
+    assert_eq!(row[0], peak as f64);
+    assert_eq!(
+        serde_json::json!(&row[5..8]),
+        summary["max_von_mises_centroid_mm"]
+    );
+    assert_eq!(row[14], summary["max_von_mises_mpa"]);
+}

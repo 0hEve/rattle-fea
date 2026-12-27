@@ -1,0 +1,151 @@
+# Static studies with the Rattle CLI
+
+Build the native CLI from the repository root with a stable Rust toolchain.
+These commands use Rust and Cargo 1.100.0. On Windows use
+`target\release\rattle.exe` in place of `./target/release/rattle`.
+
+```sh
+cargo build --release --locked -p rattle-cli
+./target/release/rattle materials
+./target/release/rattle demo --out target/my-beam.json
+./target/release/rattle inspect target/my-beam.json
+./target/release/rattle validate target/my-beam.json
+./target/release/rattle solve target/my-beam.json --summary target/beam-results.json --vtu target/beam.vtu --nodes-csv target/beam-nodes.csv --elements-csv target/beam-elements.csv
+```
+
+Successful study commands print one JSON value to stdout, except `deck` below.
+Progress, solver iterations, timings and errors go to stderr. Check the process
+exit status before consuming results. Use `rattle solve --help` for the flags.
+
+Every output path is optional. Paths are relative to the working directory
+unless absolute. Use **new file names in existing directories**. The CLI
+checks for collisions before meshing, stages files beside their destinations
+and publishes each without replacing existing files or symlinks. Publication
+is per file. A late filesystem error can leave earlier complete files in place.
+Shell redirection with `>` happens outside these checks.
+
+## Set up a study
+
+`demo` prints the complete editable study even without `--out`. The JSON uses
+the core `Study` type directly. `materials` lists objects you can copy into
+`material`. See the [beam](../examples/beam.json) and [axial bar](../examples/bar.json).
+
+- Lengths are in mm. Block dimensions follow X, Y, Z. The origin is at the
+  minimum corner. Set `mesh.size_mm` for a target cell spacing or use explicit
+  block cell counts in `mesh.divisions`. Explicit counts take precedence.
+- Young’s modulus and yield strength are in MPa, density in kg/m³ and Poisson’s
+  ratio is dimensionless. The linear elastic solve does not model yielding.
+- A constraint `{"face":"x-","lock":[true,false,false]}` fixes X motion on
+  that face. Provide enough constraints to prevent rigid motion.
+- A force `{"kind":"force","face":"x+","total_n":[1000,0,0]}` distributes
+  1,000 N across the face. A pressure `{"kind":"pressure","face":"x+","mpa":2}`
+  acts inward, along negative X here. Gravity uses
+  `{"kind":"gravity","acceleration_m_s2":[0,0,-9.80665]}`.
+
+For STEP or STL, replace `geometry` with `{"kind":"step","path":"cad/part.step"}`
+or `{"kind":"stl","path":"cad/part.stl","scale_to_mm":1}`. Geometry paths
+resolve from the **study file’s directory**. Give a conversion factor for STL,
+such as 1 for mm or 25.4 for inches. Remove block-only `divisions`. CAD import
+requires Gmsh with OpenCASCADE support. The STEP and STL checks used Gmsh
+5.0.0. Set `RATTLE_GMSH` to its absolute executable path if needed.
+Block examples run without Gmsh.
+
+1. Run `inspect` with empty `constraints` and `loads` to discover selectable faces.
+   It returns mesh counts, quality, volume and a page of face IDs, areas,
+   centres, bounds, average outward normals and triangle counts. A curved
+   face’s average normal can have length less than one.
+2. Copy the exact face `id` strings into the study. For example, `x-` and `x+`
+   select the minimum and maximum X faces of a block. Use `--offset 0 --limit 25`
+   to page through descriptors, passing `next_offset` until it is null.
+   The limit is 1–100. Offsets and node and element IDs start at zero.
+   Recheck selections after changing geometry or mesh settings.
+3. Run `validate` to prepare the supports and loads without solving. Review
+   `locked_dofs` (restrained displacement components), `loaded_nodes` and
+   warnings. A successful preflight cannot guarantee solver convergence.
+
+## Read and export a solution
+
+`solve` runs the core solver once. With no file flags, only the bounded
+JSON report is returned. It includes mesh quality, solver settings, backend,
+iteration count, final relative residual, extrema with IDs and undeformed
+locations, applied and reaction resultants, imbalance and strain energy.
+Each warning list includes up to four entries of up to 192 UTF-8 bytes.
+A sibling `warnings_truncated` flag marks shortened lists or entries.
+
+| Flag | File content |
+| --- | --- |
+| `--summary FILE` | Exactly the JSON written to stdout |
+| `--nodes-csv FILE` | Node ID, original XYZ in mm, signed XYZ displacements and magnitude in mm, XYZ support reactions in N |
+| `--elements-csv FILE` | Element ID, four node IDs in mesh order, centroid XYZ in mm, xx, yy, zz, xy, yz, zx stresses and von Mises stress in MPa |
+| `--vtu FILE` | [VTK XML unstructured grid](https://docs.vtk.org/en/latest/vtk_file_formats/vtkxml_file_format.html) with the undeformed coordinates, tetrahedra and all result fields |
+
+CSV rows after the header are entirely numeric. All exports stream to disk
+with a fixed-size buffer and round-trip precision for floating-point values.
+Each tetrahedron has one constant, unsmoothed stress tensor. In the VTU,
+`stress_mpa` uses all nine entries of the symmetric matrix in row order.
+Shear components are physical stresses.
+
+Open the VTU in ParaView, click **Apply** and colour by cell data
+`von_mises_mpa`. For deformation, choose **Warp By Vector** with point
+vectors `displacement_mm`. A scale factor of 1 shows physical displacements.
+Label any exaggeration. Point data also includes `displacement_magnitude_mm`,
+`reaction_n` and `node_id`. Use `element_id` to match a cell to its CSV row.
+The reader checks used VTK 9.7.3.
+Check force balance and mesh refinement before interpreting stress peaks.
+
+## Check the standalone Rattle solver
+
+`deck` builds the mesh and prepares the boundary conditions through the same
+core as `solve`. It streams **plain text** to stdout and diagnostics to stderr.
+On Apple Silicon, build the standalone program with the
+[Rattle MPE wrapper](rattle-toolchain.md) and pipe the small bar into it.
+
+```sh
+tools/rattle/rattle-mac crates/core/src/main.rt -o target/rattle-native
+./target/release/rattle deck examples/bar.json | ./target/rattle-native --stdin
+```
+
+The deck contains whitespace-separated numbers, one record per line.
+The header is `node_count tet_count young_mpa poisson relative_tolerance max_iterations`.
+Each node follows as `x_mm y_mm z_mm lock_x lock_y lock_z fx_n fy_n fz_n`.
+A lock is 1 for fixed and 0 for free. Forces include loads on supports so
+the reader can recover reactions. Finally, each tetrahedron lists its four
+zero-based node IDs. This route also works with a prepared CAD mesh.
+
+## Reproduce the axial benchmark
+
+Run the small example first. The large case is a regular block with exactly
+**1,000,000 nodes**. Leave the field export flags off to time the solve
+without writing millions of rows.
+
+```sh
+./target/release/rattle solve examples/bar.json
+./target/release/rattle solve examples/axial-1m.json --summary target/axial-1m-results.json
+```
+
+| Study | Dimensions (mm) | Cells per axis | Nodes | Tetrahedra | Applied X force (N) |
+| --- | --- | --- | ---: | ---: | ---: |
+| [Small bar](../examples/bar.json) | 100 × 10 × 10 | 40 × 4 × 4 | 1,025 | 3,840 | 1,000 |
+| [Million-node block](../examples/axial-1m.json) | 100 × 100 × 100 | 99 × 99 × 99 | 1,000,000 | 5,821,794 | 100,000 |
+
+Both studies fix the entire `x-` end and pull on `x+`. The test material
+uses `E = 200000 MPa` and `ν = 0` so there is no lateral contraction.
+For length `L`, cross-section `A` and axial force `F`, the analytical
+extension `FL/(EA)` is **0.005 mm** and `σxx = F/A` is **10 MPa**.
+All other stress components vanish, so von Mises stress is also 10 MPa.
+The X reaction should equal `−F`. Check the residual against the requested
+tolerance and compare these values with the [verification targets](verification-plan.md).
+The small bar uses a tighter `1e-10` relative tolerance for comparing fields
+on imported meshes. The large case uses the default `1e-8`. A residual measures
+how closely the forces balance on free components. Check displacement and
+stress errors separately against the analytical solution.
+
+`mesh.mesh_seconds` covers meshing and statistics. `summary.solve_seconds`
+comes from the core. `solve_wall_seconds` independently times the call to
+the core, including preparation and recovery. These two intervals overlap.
+`field_export_seconds` covers writing the requested field files before
+publication. For a reproducible measurement, record the revision, hardware,
+OS, Rust version, release profile, thread count, residual and peak memory.
+On macOS prefix the solve command with `/usr/bin/time -l`. On Linux with GNU
+time use `/usr/bin/time -v`. The block case measures the structured mesh path.
+Record separate results for imported parts.
