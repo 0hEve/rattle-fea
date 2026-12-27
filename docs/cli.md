@@ -147,7 +147,26 @@ On Apple Silicon, build the standalone program with the
 ```sh
 tools/rattle/rattle-mac crates/core/src/main.rt -o target/rattle-native
 ./target/release/rattle deck examples/bar.json | ./target/rattle-native --stdin
+./target/release/rattle deck examples/bar.json | ./target/rattle-native --stdin --summary
 ```
+
+Use `--stdin --summary` for one compact JSON line on stdout. The standalone
+solver validates the same deck, solves it and recovers all fields, then skips
+formatting the individual node and element records. This flag takes no file
+argument. Check the exit status first. Invalid input, a failed solve or a
+nonfinite summary produces a diagnostic on stderr and no JSON.
+
+The JSON uses a subset of the `rattle solve` report. `mesh.nodes` and
+`mesh.elements` give the counts. The `summary` object contains these values.
+
+- `iterations` and `relative_residual` describe convergence.
+- `max_displacement_mm` is the displacement magnitude at `max_displacement_node`.
+  `max_von_mises_mpa` is the raw equivalent stress at `max_von_mises_element`.
+  Both IDs are zero-based. The first ID wins an exact tie.
+- `applied_n`, `reaction_n` and their sum `imbalance_n` are XYZ vectors in N.
+  The applied total includes forces on restrained components.
+- `strain_energy_n_mm` is half the sum of force times displacement over
+  all nodes and axes, in N·mm.
 
 The deck contains whitespace-separated numbers, one record per line.
 The header is `node_count tet_count young_mpa poisson relative_tolerance max_iterations`.
