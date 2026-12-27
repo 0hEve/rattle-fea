@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rattle-fea": {
+      "command": "/absolute/path/to/rattle-mcp",
+      "args": ["--root", "/absolute/path/to/studies"]
+    }
+  }
+}

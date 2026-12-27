@@ -11,3 +11,7 @@ serde_json.workspace = true
 tempfile.workspace = true
 rattle-core.workspace = true
 clap.workspace = true
+
+# Pin file operations to directory handles even if a workspace path is replaced.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

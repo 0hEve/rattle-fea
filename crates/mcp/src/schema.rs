@@ -1,0 +1,322 @@
+//! Keep the small closed set of wire types in one place. The same definitions
+//! drive tools/list and input checks. rattle-core validates engineering semantics.
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+
+use crate::{Failure, Result};
+
+pub const PAGE_LIMIT: usize = 128;
+pub const MAX_SELECTIONS: usize = 256;
+pub const MAX_WAIT_MS: u64 = 1000;
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+fn extend(mut object: Value, more: &Value) -> Value {
+    object
+        .as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    object
+}
+
+fn text(max: usize) -> Value {
+    json!({"type":"string","minLength":1,"maxLength":max})
+}
+
+fn integer(min: u64, max: u64) -> Value {
+    json!({"type":"integer","minimum":min,"maximum":max})
+}
+
+fn array(item: Value, min: usize, max: usize) -> Value {
+    json!({"type":"array","minItems":min,"maxItems":max,"items":item})
+}
+
+fn choice(values: &[&str]) -> Value {
+    json!({"type":"string","enum":values})
+}
+
+fn nullable(value: Value) -> Value {
+    json!({"anyOf":[value,{"type":"null"}]})
+}
+
+fn variant(kind: &str, fields: Value, required: &[&str]) -> Value {
+    let mut keys = required.to_vec();
+    keys.push("kind");
+    object(extend(fields, &json!({"kind":choice(&[kind])})), &keys)
+}
+
+fn output(name: &str, required: &[&str]) -> Value {
+    let mut fields = json!({"error":{"type":"object","required":["code","message","hint"],
+        "properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":"string"}}}});
+    let mut keys = required.to_vec();
+    if matches!(name, "study_open" | "study_inspect" | "study_edit") {
+        keys.extend([
+            "ready",
+            "geometry",
+            "material",
+            "mesh_settings",
+            "solver",
+            "face_count",
+            "constraint_count",
+            "load_count",
+            "applied_n",
+            "warning_count",
+            "warnings",
+            "warnings_truncated",
+        ]);
+    }
+    if matches!(name, "solve" | "job" | "study_open") {
+        keys.extend([
+            "job_id",
+            "state",
+            "iteration",
+            "relative_residual",
+            "summary",
+        ]);
+    }
+    if matches!(name, "faces" | "results" | "study_inspect") {
+        keys.extend(["offset", "next_offset", "total", "rows"]);
+    }
+    match name {
+        "materials" => keys.push("default"),
+        "study_inspect" => keys.extend(["section", "constraints", "loads"]),
+        "study_edit" => keys.extend(["dry_run", "changed"]),
+        "probe" => keys.extend(["study_id", "field", "face", "table", "count", "resultant_n"]),
+        "results" => keys.extend(["study_id", "table", "face"]),
+        "write" => keys.extend(["study_id", "revision", "job_id"]),
+        _ => (),
+    }
+    for key in keys {
+        fields[key] = match key {
+            "revision" | "total" | "bytes" | "count" | "offset" | "iteration" | "face_count"
+            | "constraint_count" | "load_count" | "warning_count" => {
+                json!({"type":"integer","minimum":0})
+            }
+            "rows" | "materials" | "constraints" | "loads" | "warnings" => json!({"type":"array"}),
+            "mesh" | "min" | "max" | "material" | "summary" | "mesh_settings" | "solver"
+            | "geometry" => json!({"type":"object"}),
+            "closed" | "dry_run" | "changed" | "ready" | "warnings_truncated" => {
+                json!({"type":"boolean"})
+            }
+            "state" => choice(&["running", "cancelling", "succeeded", "cancelled"]),
+            "applied_n" => json!({"type":["array","null"]}),
+            "resultant_n" => array(json!({"type":"number"}), 3, 3),
+            "relative_residual" => json!({"type":["number","null"]}),
+            "next_offset" => json!({"type":["integer","null"]}),
+            _ => json!({"type":"string"}),
+        };
+    }
+    json!({"type":"object","properties":fields,"additionalProperties":false,
+        "oneOf":[{"required":required},{"required":["error"]}]})
+}
+
+fn tool(name: &str, description: &str, input: Value, keys: &[&str], read: bool) -> Value {
+    json!({"name":name,"description":description,"inputSchema":input,
+        "outputSchema":output(name,keys),
+        "annotations":{"readOnlyHint":read, "openWorldHint":false,
+                        "destructiveHint":matches!(name, "study_edit" | "study_close" | "job" | "write")}})
+}
+
+pub fn tools() -> &'static [Value] {
+    static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
+    TOOLS.get_or_init(definitions)
+}
+
+fn definitions() -> Vec<Value> {
+    let number = json!({"type":"number"});
+    let positive = json!({"type":"number","exclusiveMinimum":0});
+    let boolean = json!({"type":"boolean"});
+    let unit = json!({"type":"number","minimum":0});
+    let vec3 = array(number.clone(), 3, 3);
+    let id = text(128);
+    let path = text(4096);
+    let count = integer(0, u32::MAX as u64);
+    let study = json!({"study_id":id,"expected_revision":integer(1,u32::MAX as u64)});
+    let require_revision = &["study_id", "expected_revision"];
+    let page = json!({"offset":count,"limit":integer(1,PAGE_LIMIT as u64)});
+    let wait = json!({"wait_ms":integer(0,MAX_WAIT_MS),"request_key":id});
+    let geometry = json!({"oneOf":[
+        variant("block", json!({"size_mm":array(positive.clone(),3,3)}),&["size_mm"]),
+        variant("step", json!({"path":path}), &["path"]),
+        variant("stl", json!({"path":path,"scale_to_mm":positive}),&["path","scale_to_mm"])
+    ]});
+    let mesh = object(
+        json!({
+            "size_mm":positive,"min_size_mm":nullable(positive.clone()),
+            "divisions":nullable(array(integer(1,rattle_core::MAX_NODES as u64),3,3)),
+            "curvature_samples":integer(0,rattle_core::MAX_NODES as u64),"feature_angle_deg":{"type":"number","exclusiveMinimum":0,"maximum":180},"optimize":boolean,
+            "max_nodes":integer(1,rattle_core::MAX_NODES as u64)
+        }),
+        &[],
+    );
+    let material = object(
+        json!({"name":id,"young_mpa":positive,"poisson":{"type":"number","exclusiveMinimum":-1,"exclusiveMaximum":0.5},
+        "density_kg_m3":positive,"yield_mpa":nullable(positive.clone())}),
+        &["name", "young_mpa", "poisson", "density_kg_m3"],
+    );
+    let constraint = object(
+        json!({"face":id,"lock":array(boolean.clone(),3,3)}),
+        &["face", "lock"],
+    );
+    let load = json!({"oneOf":[
+        variant("force",json!({"face":id,"total_n":vec3}),&["face","total_n"]),
+        variant("pressure",json!({"face":id,"mpa":number}),&["face","mpa"]),
+        variant("gravity",json!({"acceleration_m_s2":vec3}),&["acceleration_m_s2"])
+    ]});
+    let filter = json!({"id":id,"normal":vec3,"normal_tolerance":unit,"center_mm":vec3,
+        "plane":object(json!({"axis":choice(&["x","y","z"]),"at_mm":number}), &["axis","at_mm"]),
+        "tolerance_mm":unit,"min_area_mm2":unit,"max_area_mm2":unit,"expect_count":count});
+    let setup = json!({
+        "material":{"anyOf":[id,material]},"mesh":mesh,
+        "solver":object(json!({"relative_tolerance":{"type":"number","minimum":1e-14,"maximum":1e-2},"max_iterations":integer(1,u32::MAX as u64)}),&[]),
+        "constraints":array(constraint,0,MAX_SELECTIONS),"loads":array(load,0,MAX_SELECTIONS),
+        "expect_faces":array(object(filter.clone(), &["expect_count"]),1,16)
+    });
+    let open = extend(
+        extend(
+            json!({"geometry":geometry,"study_path":path,
+        "preset":choice(&["cantilever","axial_bar","blank"]),"solve":boolean}),
+            &setup,
+        ),
+        &wait,
+    );
+    let edit = extend(extend(json!({"dry_run":boolean}), &study), &setup);
+    let setup_keys = &["study_id", "revision", "mesh", "ready"];
+    let job_keys = &["study_id", "revision", "job_id", "state"];
+    vec![
+        tool("materials", "List core material presets. Pass an exact name or a complete material in MPa, kg/m³.",
+            object(json!({}),&[]), &["materials"], true),
+        tool("study_open", "Mesh one source: preset (default cantilever), geometry (STEP in file units, explicit STL scale_to_mm, or block in mm) or study_path JSON. New geometry starts without loads/supports. Set solve:true for a one-call run. Use request_key for retries. Handles live until closed or server exit.",
+            object(open,&[]), setup_keys,false),
+        tool("study_inspect","Read the current revision, setup, mesh statistics and applied resultant. Use section to page constraints, loads, warnings, nodes, elements or facets before solving.",
+            object(extend(extend(study.clone(),&page), &json!({"section":choice(&["constraints","loads","warnings","nodes","elements","facets"])})),&["study_id"]), setup_keys,true),
+        tool("faces","Find stable face IDs on this revision by plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
+            object(extend(extend(study.clone(),&page),&filter),&["study_id"]), &["study_id","revision","total","rows"],true),
+        tool("study_edit","Validate then atomically replace supplied constraints/loads and patch mesh/solver/material. lock is [x,y,z]. Force is total N per face, positive pressure acts inward in MPa. dry_run validates without committing. expect_faces checks the candidate mesh.",
+            object(edit,require_revision),setup_keys,false),
+        tool("solve","Solve or reuse the pinned revision. Provide a request_key for safe retries. Returns job_id and state. Short wait defaults to 250 ms, 0 returns immediately. Poll job if running.",
+            object(extend(study.clone(),&wait),require_revision),job_keys,false),
+        tool("job","Get progress and summary by job_id or request_key. Set cancel:true to request cooperative cancellation. wait_ms defaults to 0.",
+            object(extend(json!({"job_id":id,"cancel":boolean}),&wait),&[]),job_keys,false),
+        tool("results","Page solved nodes (mm, N), raw tet elements (MPa), fixed-node reactions, exterior facets or warnings. Filter by face ID or exact zero-based ids. Continue with next_offset. Export for large ranges.",
+            object(extend(json!({"job_id":id,"face":id,"table":choice(&["nodes","elements","reactions","facets","warnings"]),
+                "ids":array(count.clone(),1,PAGE_LIMIT)}),&page), &["job_id","table"]), &["job_id","revision","total","rows"],true),
+        tool("probe","Min/max, zero-based IDs and locations for a scalar on the whole job or one face. On faces use unique nodes or adjoining tetrahedra. Reactions include only restrained nodes.",
+            object(json!({"job_id":id,"face":id,"field":choice(&crate::results::fields())}),&["job_id","field"]), &["job_id","revision","min","max"],true),
+        tool("write","Save core study_json by study_id + expected_revision. Export vtu, nodes_csv or elements_csv by job_id. Requires a workspace path with matching extension. Existing files require overwrite:true.",
+            object(extend(json!({"path":path,"format":choice(&["study_json","vtu","nodes_csv","elements_csv"]),
+                "job_id":id,"overwrite":boolean}),&study), &["path","format"]), &["format","path","bytes"],false),
+        tool("study_close","Release the study and its jobs after saving. Running jobs must finish or be cancelled first.",
+            object(study,require_revision), &["study_id","closed"],false),
+    ]
+}
+
+// Only the schema keywords emitted above are supported here. No client schemas,
+// references, regular expressions or external resources are evaluated.
+pub fn validate(schema: &Value, value: &Value) -> Result<()> {
+    check(schema, value, "arguments")
+}
+
+fn check(s: &Value, v: &Value, path: &str) -> Result<()> {
+    let fail = |reason: &str| Failure::invalid(format!("{path}: {reason}")).with("field", path);
+    if let Some(variants) = s["oneOf"].as_array() {
+        let variant = variants
+            .iter()
+            .find(|t| t["properties"]["kind"]["enum"][0] == v["kind"])
+            .ok_or_else(|| fail("missing or unsupported kind"))?;
+        return check(variant, v, path);
+    }
+    if let Some(variants) = s["anyOf"].as_array() {
+        let variant = variants
+            .iter()
+            .find(|schema| match schema["type"].as_str() {
+                Some("object") => v.is_object(),
+                Some("number") => v.is_number(),
+                Some("string") => v.is_string(),
+                Some("null") => v.is_null(),
+                Some("array") => v.is_array(),
+                _ => false,
+            })
+            .ok_or_else(|| fail("value has the wrong type for this field"))?;
+        return check(variant, v, path);
+    }
+    let ty = s["type"]
+        .as_str()
+        .ok_or_else(|| fail("unsupported study property"))?;
+    let valid = match ty {
+        "object" if v.is_object() => {
+            for key in s["required"].as_array().unwrap() {
+                let key = key.as_str().unwrap();
+                if v.get(key).is_none() {
+                    return Err(fail(&format!("missing field {key}")));
+                }
+            }
+            for (key, value) in v.as_object().unwrap() {
+                let schema = s["properties"]
+                    .get(key)
+                    .ok_or_else(|| fail(&format!("unknown field {}", crate::short(key, 80))))?;
+                check(schema, value, &format!("{path}.{key}"))?;
+            }
+            true
+        }
+        "array" if v.is_array() => {
+            let items = v.as_array().unwrap();
+            let min = s["minItems"].as_u64().unwrap() as usize;
+            let max = s["maxItems"].as_u64().unwrap() as usize;
+            if !(min..=max).contains(&items.len()) {
+                return Err(fail(&format!("expected {min}..={max} items")));
+            }
+            for (index, item) in items.iter().enumerate() {
+                check(&s["items"], item, &format!("{path}[{index}]"))?;
+            }
+            true
+        }
+        "string" if v.is_string() => {
+            if let Some(options) = s["enum"].as_array() {
+                if !options.contains(v) {
+                    return Err(fail(&format!("choose one of {}", s["enum"])));
+                }
+            }
+            let value = v.as_str().unwrap();
+            if value.trim().is_empty()
+                || value.chars().any(char::is_control)
+                || s["maxLength"]
+                    .as_u64()
+                    .is_some_and(|max| value.chars().count() > max as usize)
+            {
+                return Err(fail(
+                    "expected bounded, nonblank text without control characters",
+                ));
+            }
+            true
+        }
+        "integer" => v.as_u64().is_some_and(|n| {
+            n >= s["minimum"].as_u64().unwrap() && n <= s["maximum"].as_u64().unwrap()
+        }),
+        "number" => v.as_f64().is_some_and(|n| {
+            n.is_finite()
+                && s["minimum"].as_f64().is_none_or(|min| n >= min)
+                && s["exclusiveMinimum"].as_f64().is_none_or(|min| n > min)
+                && s["maximum"].as_f64().is_none_or(|max| n <= max)
+                && s["exclusiveMaximum"].as_f64().is_none_or(|max| n < max)
+        }),
+        "boolean" => v.is_boolean(),
+        "null" => v.is_null(),
+        _ => false,
+    };
+    if !valid {
+        return Err(fail(&format!("expected {s}")));
+    }
+    Ok(())
+}
+
+pub fn validate_study(data: &Value) -> Result<()> {
+    let open = tools().iter().find(|t| t["name"] == "study_open").unwrap();
+    for (field, value) in data.as_object().unwrap() {
+        check(&open["inputSchema"]["properties"][field], value, field)?;
+    }
+    Ok(())
+}

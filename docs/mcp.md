@@ -1,0 +1,290 @@
+# Rattle FEA MCP · v0.1
+
+`rattle-mcp` runs static, small-displacement solid studies locally. It uses the
+same `rattle-core` study, mesher, load preparation, solver and export writers
+as the native clients. It needs no desktop, display, account or listening port.
+
+## Connect a client
+
+Build from the repository root with stable Rust and Cargo. The checks below
+used 1.100.0. Use `rattle-mcp.exe` on Windows.
+
+```sh
+cargo build --release --locked -p rattle-mcp
+./target/release/rattle-mcp --root /absolute/path/to/studies
+```
+
+The second command waits for newline-delimited requests. Normally the MCP
+client launches this executable. Copy the [client configuration](../examples/mcp/client.json)
+into the client's stdio server settings and replace both paths. Give the
+server a dedicated directory containing only files the client may access.
+Repeat `--root` for additional existing directories. Without it, the working
+directory is the only root.
+
+Blocks work with the executable alone. For STEP and STL, follow the
+[Gmsh installation guide](install-gmsh.md). The core finds that installation
+automatically. To use another [compatible Gmsh CLI](cad.md), set the child
+process environment variable `RATTLE_GMSH` to its absolute executable path.
+Import tests used Gmsh 4.15.2 and 5.0.0 on Apple Silicon.
+
+### Check the connection
+
+The [Python example](../examples/mcp/axial.py) uses the official MCP SDK 2.4.1
+and a temporary workspace. It checks extension, stress and reaction with a
+relative tolerance of 10⁻⁶. Python is optional. These example commands used
+Python 3.12 and uv 0.13.5.
+
+```sh
+uv run examples/mcp/axial.py target/release/rattle-mcp
+uv run examples/mcp/axial.py target/release/rattle-mcp --mode legacy
+uv run examples/mcp/axial.py target/release/rattle-mcp --mode 2026-07-28
+```
+
+## Solve in one call
+
+Call `study_open` with these arguments.
+
+```json
+{"preset":"axial_bar","solve":true,"request_key":"bar-1"}
+```
+
+This verification case fixes the minimum X face of a 100 × 10 × 10 mm bar
+and spreads +1,000 N over the opposite face. Its Young's modulus is 200,000 MPa
+and Poisson ratio is zero. Expect 0.005 mm extension, 10 MPa axial stress and
+−1,000 N X reaction. Use the returned `study_id`, `revision` and `job_id` as
+opaque references. The example IDs below are placeholders.
+
+If `state` is `running`, call `job` with `{"request_key":"bar-1","wait_ms":500}`
+until it finishes. On success, `summary` includes the backend, solve time,
+iterations, relative residual and tolerance, applied and reaction resultants,
+imbalance, strain energy, displacement and von Mises peaks, their IDs and
+undeformed locations, and the signed vector or tensor there. Use `probe` for
+a face check or `results` for individual records.
+
+| Tool | Purpose |
+| --- | --- |
+| `materials` | List named material presets and their numeric properties. |
+| `study_open` | Mesh a preset, explicit geometry or saved study. Optionally start a solve. |
+| `study_inspect` | Get current setup, mesh quality, counts, bounds, integrated load and warnings. |
+| `faces` | Find face IDs with geometric filters and exact match counts. |
+| `study_edit` | Preview or commit validated settings, supports and loads together. |
+| `solve` | Start or reuse a solve for one revision. |
+| `job` | Poll, wait briefly or request cancellation by job ID or request key. |
+| `probe` | Find extrema, IDs and locations globally or on one face. |
+| `results` | Page nodes, elements, support reactions, boundary triangles or warnings. |
+| `write` | Save a study or stream a completed job to VTU or CSV. |
+| `study_close` | Release a study, its jobs and request keys. Save first. |
+
+## Build and verify a study
+
+Choose one source for `study_open`. With no source the default is `cantilever`.
+Supply setup fields in the same call to override defaults.
+
+| Source | Arguments |
+| --- | --- |
+| Preset | `{"preset":"cantilever"}`, `{"preset":"axial_bar"}` or `{"preset":"blank"}` |
+| Block from the origin | `{"geometry":{"kind":"block","size_mm":[100,10,10]}}` |
+| Single STEP solid | `{"geometry":{"kind":"step","path":"part.step"},"mesh":{"size_mm":2}}` |
+| Closed STL in inches | `{"geometry":{"kind":"stl","path":"part.stl","scale_to_mm":25.4}}` |
+| Saved core study | `{"study_path":"bar.json","solve":true,"request_key":"reopened-1"}` |
+
+STEP uses the declared length unit and converts to mm. STL requires an
+explicit positive `scale_to_mm`, such as 1 for mm. Check the returned bounds
+and volume. An explicit geometry or the blank preset starts without supports
+or loads. `ready:false` means the mesh is available for inspection.
+`ready:true` means the core accepted the setup. Check convergence after solving.
+
+Use `study_inspect` with `{"study_id":"STUDY"}` to get the current revision.
+The default preview includes up to four constraints and four loads. Add
+`section` equal to `constraints`, `loads`, `warnings`, `nodes`, `elements` or
+`facets` to page the full setup and mesh, even before solving.
+
+### Select by geometry
+
+For the block above, find the loaded end with `faces`.
+
+```json
+{
+  "study_id":"STUDY","expected_revision":1,
+  "plane":{"axis":"x","at_mm":100},"tolerance_mm":0.001,
+  "normal":[1,0,0],"normal_tolerance":0.000001,
+  "min_area_mm2":99.99,"max_area_mm2":100.01,"expect_count":1
+}
+```
+
+The result includes the ID, zero-based face index, area, center, bounds,
+a point on the surface, triangle count and area-weighted mean outward normal.
+Use **the full string ID** for loads and supports. Blocks have `x-`, `x+`,
+`y-`, `y+`, `z-`, `z+`. For CAD use the IDs returned for that mesh.
+
+Filters combine with AND. Optional `id` tests equality. Plane tests cover
+the entire face. `center_mm` and `normal` compare components individually.
+Length and normal tolerances default to 10⁻⁶. A curved face can have a short
+or zero mean normal. `expect_count` applies before pagination. A mismatch
+returns the observed count and up to six candidate IDs.
+
+### Apply a checked batch
+
+This `study_edit` previews a change to the example block. Use the actual IDs
+found above. Replay with `dry_run:false` and the same expected revision to
+commit. The default is to commit.
+
+```json
+{
+  "study_id":"STUDY","expected_revision":1,"dry_run":true,
+  "mesh":{"size_mm":2.5},
+  "material":{"name":"Verification","young_mpa":200000,"poisson":0,"density_kg_m3":7850},
+  "expect_faces":[
+    {"id":"x-","plane":{"axis":"x","at_mm":0},"expect_count":1},
+    {"id":"x+","plane":{"axis":"x","at_mm":100},"expect_count":1}
+  ],
+  "constraints":[{"face":"x-","lock":[true,true,true]}],
+  "loads":[{"kind":"force","face":"x+","total_n":[1000,0,0]}]
+}
+```
+
+- `material` accepts an exact name from `materials` or a complete object.
+  Optional `yield_mpa` is a reference value for a linear analysis.
+- Mesh and solver objects patch existing fields. Explicit block cell
+  counts `divisions:[nx,ny,nz]` override spacing. Setting `size_mm` alone
+  clears previous divisions. Use `null` to clear `divisions` or `min_size_mm`.
+  [CAD sizing](cad.md) also supports `curvature_samples`, `feature_angle_deg`
+  and `optimize`. Each mesh is capped at `max_nodes`, at most 1,000,000.
+- Constraints and loads replace their respective arrays. Each accepts up to
+  256 entries. Supply both when starting from a blank setup or clearing it.
+  `lock` follows global X, Y, Z. A force is the total in N distributed over
+  **one** face by area. Positive pressure acts inward in MPa. Other load
+  examples are `{"kind":"pressure","face":"x+","mpa":2}` and
+  `{"kind":"gravity","acceleration_m_s2":[0,0,-9.80665]}`.
+- `solver.relative_tolerance` ranges from 10⁻¹⁴ to 10⁻². Set a positive
+  `solver.max_iterations`. Review the integrated `applied_n` and warnings.
+- Up to 16 `expect_faces` checks run on the candidate mesh. A failed edit
+  leaves the study unchanged. A successful change increments the revision
+  once. A dry run or identical edit keeps it unchanged. On
+  `revision_conflict`, inspect again before retrying.
+- Remeshing a loaded STEP/STL model requires explicit constraints and loads,
+  including when changing settings on reopen. To rediscover faces, clear
+  both arrays with `[]` and query `faces` again. Recheck IDs whenever the
+  source, feature angle or mesher version changes.
+
+## Jobs and retries
+
+`solve` requires the current revision, for example
+`{"study_id":"STUDY","expected_revision":2,"request_key":"pull-2","wait_ms":0}`.
+A worker solves an immutable snapshot. The server processes commands in order
+and runs one solver at a time. A different solve while busy returns the active
+job ID. New edits leave retained older results tied to their original revision.
+
+- `study_open` with `solve:true` and `solve` wait up to 250 ms by default
+  after setup. `job` returns immediately by default. Use `wait_ms` from 0 to
+  1,000. Meshing, preparation and file export are synchronous.
+- Poll `job` by **one** of `job_id` or `request_key`. Running jobs report
+  iteration and relative residual when available. `cancel:true` requests
+  cancellation. Wait for `cancelled` if the state is `cancelling`.
+  Only `succeeded` exposes results. Solver failures return a tool error with
+  the job ID, revision and diagnostic.
+- On timeout, retry with the same key and arguments. Only `wait_ms` may
+  change. A different input yields `key_conflict`. A keyed retry refers to the
+  original snapshot even after edits. Use a fresh key after cancellation or
+  failure. Repeated solves of the same running or successful revision share
+  a job even without a key.
+- IDs, revisions and caches are process-local. Save before exit. Up to 16
+  studies totaling 2,000,000 nodes can be open. The cache keeps up to 16
+  jobs totaling 2,000,000 nodes, dropping the oldest finished jobs first.
+  Evicted keys return an error instead of silently resubmitting. Up to 256
+  keys are retained until `study_close` or exit. Closing a study requires
+  `study_id` and `expected_revision`, and all its jobs must have stopped.
+
+## Inspect numbers and export
+
+Use `probe` with `{"job_id":"JOB","field":"ux_mm","face":"x+"}`.
+Omit `face` for global extrema. The result names the table and returns
+`min` and `max`, each with `value`, `id` and `xyz_mm`. Ties use the lowest
+ID. Face queries use distinct boundary nodes or adjacent tetrahedra.
+
+| Probe fields | Values |
+| --- | --- |
+| `displacement_mm`, `ux_mm`, `uy_mm`, `uz_mm` | Magnitude or signed nodal displacement |
+| `reaction_n`, `rx_n`, `ry_n`, `rz_n` | Magnitude or signed reaction at restrained nodes, plus vector sum `resultant_n` |
+| `von_mises_mpa`, `xx_mpa`, `yy_mpa`, `zz_mpa`, `xy_mpa`, `yz_mpa`, `zx_mpa` | Raw constant stress in each tetrahedron, located at its centroid |
+
+Use `results` with `{"job_id":"JOB","table":"elements","offset":0,"limit":8}`
+or request exact IDs with `{"job_id":"JOB","table":"nodes","ids":[0,1,7]}`.
+IDs start at zero. Exact IDs are sorted and deduplicated. A face filter
+restricts membership. IDs outside the selected table or face are rejected.
+
+| Table | Contents |
+| --- | --- |
+| `nodes` | Reference coordinates, fixed axes, applied forces, signed displacement, magnitude and reaction |
+| `elements` | Four node IDs, centroid, six named stress components and von Mises stress |
+| `reactions` | Node records with at least one restrained axis |
+| `facets` | Exterior triangle node IDs, face ID and owner element ID |
+| `warnings` | Job warnings, each capped at 4 KiB with a truncation flag |
+
+All pages return `total`, `offset`, `rows` and `next_offset`. Repeat the
+same query with `offset` set to `next_offset` until it is null. Default 8
+rows, maximum 128. A 24 KiB row budget can shorten any page. The structured
+tool response limit is 32 KiB. Summary warning samples include up to three
+entries of 160 UTF-8 bytes with a count and truncation flag.
+
+Use `write` for full files. Choose a new filename in an existing directory.
+The returned byte count is for the published file.
+
+| Output | Arguments |
+| --- | --- |
+| Study JSON | `{"format":"study_json","study_id":"STUDY","expected_revision":2,"path":"bar.json"}` |
+| ParaView grid | `{"format":"vtu","job_id":"JOB","path":"bar.vtu"}` |
+| Nodal CSV | `{"format":"nodes_csv","job_id":"JOB","path":"nodes.csv"}` |
+| Element CSV | `{"format":"elements_csv","job_id":"JOB","path":"elements.csv"}` |
+
+The study file is the core `Study` JSON with no server wrapper or result
+arrays. Reopening creates a new ID at revision 1. CAD files remain external.
+A relative CAD reference resolves from the JSON file's directory. The server
+saves relative references below that directory and authorized absolute paths
+otherwise. A private copy pins geometry while a study is open. If the original
+changes, saving fails until the source is restored or reopened.
+
+Other relative paths use the first root. Absolute paths must fall inside an
+authorized root. Parent traversal, symlinks, Windows reparse points, special
+files and mismatched extensions are rejected. Only `overwrite:true` allows
+replacing a regular file. Files are staged in the destination directory and
+published individually after successful writing. JSON inputs are limited to
+1 MiB and imported CAD to 512 MiB. Keep private geometry and exports out of Git.
+
+## Protocol and verification
+
+Follow the [2026-07-28 stdio binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio).
+Every request is one UTF-8 JSON-RPC 2.0 line of at most 1 MiB including the
+newline. Stdout carries only protocol frames. Diagnostics use stderr. Close
+stdin to exit. Modern requests carry the [per-request metadata](https://modelcontextprotocol.io/specification/2026-07-28/basic)
+even after discovery.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"study_open","arguments":{"preset":"axial_bar","solve":true,"request_key":"bar-1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+```
+
+Discovery is optional. Modern results include `resultType:"complete"`.
+An unsupported version returns `-32022` with supported versions. The
+[legacy handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+supports `2025-11-25` and `2025-06-18` via `initialize` followed by
+`notifications/initialized`. Both modes support `tools/list` and `tools/call`.
+A `progressToken` in `params._meta` opts a waiting request into solver
+progress notifications. `notifications/cancelled` stops the request reply.
+Use `job` with `cancel:true` to stop the background computation.
+
+[Tool results](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+mirror `structuredContent` as JSON text. On `isError:true`, inspect
+`error.code`, `error.message`, `error.hint` and any conflict or field details.
+Malformed protocol requests and unknown tools use JSON-RPC errors.
+
+```sh
+cargo test --locked -p rattle-mcp
+cargo test --locked -p rattle-mcp --test analysis imported_bar -- --ignored
+cargo test --locked -p rattle-mcp million_node -- --ignored
+```
+
+The first command launches real stdio processes for both protocol versions,
+including retries, cancellation, numeric checks and file safety. The second
+requires Gmsh. The final opt-in checks allocate large meshes and solve a
+million-node block, checking bounded pages at both ends of the result tables.

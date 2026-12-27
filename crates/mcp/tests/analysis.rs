@@ -1,0 +1,420 @@
+mod common;
+use common::{meta, Client};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+use tempfile::tempdir;
+
+fn close(value: &Value, reference: f64, tolerance: f64) {
+    let v = value.as_f64().unwrap();
+    assert!(
+        (v - reference).abs() <= tolerance,
+        "{v} differs from {reference} by more than {tolerance}"
+    );
+}
+
+fn finish(c: &mut Client, mut job: Value) -> Value {
+    let start = Instant::now();
+    while matches!(job["state"].as_str(), Some("running" | "cancelling")) {
+        assert!(start.elapsed() < Duration::from_secs(180));
+        job = c.ok("job", json!({"job_id":job["job_id"],"wait_ms":500}));
+    }
+    job
+}
+
+fn axial(c: &mut Client) -> Value {
+    let args = json!({"preset":"axial_bar","request_key":"axial-1","solve":true,"wait_ms":0});
+    let run = c.ok("study_open", args.clone());
+    assert!(run.to_string().len() < 4096);
+    let status = finish(c, run.clone());
+    assert_eq!(status["state"], "succeeded");
+    let retry = c.ok("study_open", args);
+    assert_eq!(retry["job_id"], run["job_id"]);
+    assert_eq!(retry["study_id"], run["study_id"]);
+    assert!(retry.to_string().len() < 4096);
+    let summary = &status["summary"];
+    assert!(
+        summary["relative_residual"].as_f64().unwrap()
+            <= summary["relative_tolerance"].as_f64().unwrap()
+    );
+    close(&summary["applied_n"][0], 1000., 1e-8);
+    close(&summary["reaction_n"][0], -1000., 1e-3);
+    close(&summary["max_displacement_mm"], 0.005, 5e-9);
+    close(&summary["max_von_mises_mpa"], 10., 1e-5);
+    close(&summary["strain_energy_n_mm"], 2.5, 2.5e-6);
+    status
+}
+
+#[test]
+fn one_call_study_solve_retry_and_immutable_revision_results() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let first = axial(&mut c);
+    let id = &first["study_id"];
+    let job = &first["job_id"];
+    let mut query = json!({"study_id":id,"expected_revision":1,"request_key":"first","wait_ms":0});
+    assert_eq!(c.ok("solve", query.clone())["job_id"], *job);
+    assert_eq!(
+        c.ok("job", json!({"request_key":"first"}))["summary"],
+        first["summary"]
+    );
+    c.error(
+        "study_open",
+        json!({"preset":"blank","solve":true,"request_key":"axial-1"}),
+        "key_conflict",
+    );
+    c.error(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":1,
+        "constraints":[{"face":"missing","lock":[true,true,true]}]}),
+        "invalid_setup",
+    );
+    c.error(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":1,
+        "loads":[{"kind":"force","total_n":[1,0,0],"face":"x-"}]}),
+        "invalid_setup",
+    );
+    let updated = c.ok(
+        "study_edit",
+        json!({"study_id":id,"expected_revision":1,
+        "loads":[{"kind":"pressure","face":"x+","mpa":10.}]}),
+    );
+    assert_eq!(updated["revision"], 2);
+    close(&updated["applied_n"][0], -1000., 1e-8);
+    query["wait_ms"] = 500.into();
+    assert_eq!(c.ok("solve", query.clone())["job_id"], *job);
+    query["expected_revision"] = 2.into();
+    c.error("solve", query.clone(), "key_conflict");
+    query["request_key"] = "second".into();
+    let next = c.ok("solve", query);
+    let next = finish(&mut c, next);
+    assert_ne!(next["job_id"], *job);
+    close(&next["summary"]["reaction_n"][0], 1000., 1e-3);
+    for (job_id, signed) in [(job, 1.), (&next["job_id"], -1.)] {
+        let probe = c.ok(
+            "probe",
+            json!({"job_id":job_id,"field":"ux_mm","face":"x+"}),
+        );
+        close(&probe["min"]["value"], signed * 0.005, 5e-9);
+        close(&probe["max"]["value"], signed * 0.005, 5e-9);
+        close(&probe["max"]["xyz_mm"][0], 100., 1e-12);
+    }
+    c.ok("study_close", json!({"study_id":id,"expected_revision":2}));
+    c.error("job", json!({"job_id":job}), "unknown_job");
+}
+
+#[test]
+fn an_evicted_request_key_cannot_silently_repeat_an_old_solve() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let study = c.ok(
+        "study_open",
+        json!({"preset":"axial_bar","mesh":{"divisions":[2,1,1]}}),
+    );
+    let id = &study["study_id"];
+    let first = json!({"study_id":id,"expected_revision":1,"request_key":"old"});
+    let run = c.ok("solve", first.clone());
+    assert_eq!(finish(&mut c, run)["state"], "succeeded");
+    for revision in 1..=16 {
+        c.ok(
+            "study_edit",
+            json!({"study_id":id,"expected_revision":revision,
+            "loads":[{"kind":"force","face":"x+","total_n":[revision,0,0]}]}),
+        );
+        let job = c.ok(
+            "solve",
+            json!({"study_id":id,"expected_revision":revision+1}),
+        );
+        assert_eq!(finish(&mut c, job)["state"], "succeeded");
+    }
+    c.error("solve", first, "unknown_job");
+    c.error("job", json!({"request_key":"old"}), "unknown_job");
+    c.ok("study_close", json!({"study_id":id,"expected_revision":17}));
+    c.error("job", json!({"request_key":"old"}), "unknown_key");
+}
+
+#[test]
+fn numeric_pages_are_bounded_contiguous_and_match_probes_and_exports() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let job = axial(&mut c);
+    let id = &job["job_id"];
+    for (table, total) in [("nodes", 189), ("elements", 480), ("facets", 336)] {
+        let mut offset = 0;
+        loop {
+            let page = c.ok(
+                "results",
+                json!({"job_id":id,"table":table,"limit":128,"offset":offset}),
+            );
+            assert_eq!(page["total"], total);
+            assert!(page.to_string().len() < 26 * 1024);
+            let rows = page["rows"].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.len() <= 128);
+            for row in rows {
+                assert_eq!(row["id"], offset);
+                offset += 1;
+            }
+            if page["next_offset"].is_null() {
+                break;
+            }
+            assert_eq!(page["next_offset"], offset);
+        }
+        assert_eq!(offset, total);
+    }
+    let reactions = c.ok(
+        "results",
+        json!({"job_id":id,"table":"reactions","face":"x-","limit":128}),
+    );
+    assert_eq!(reactions["total"], 9);
+    for r in reactions["rows"].as_array().unwrap() {
+        assert_eq!(r["fixed"], json!([true, true, true]));
+        assert_eq!(r["displacement_mm"], json!([0., 0., 0.]));
+    }
+    let reaction = c.ok("probe", json!({"job_id":id,"face":"x-","field":"rx_n"}));
+    assert_eq!(reaction["count"], 9);
+    close(&reaction["resultant_n"][0], -1000., 1e-3);
+    let warnings = c.ok("results", json!({"job_id":id,"table":"warnings"}));
+    assert_eq!(warnings["total"], job["summary"]["warning_count"]);
+    let facets = c.ok("results", json!({"job_id":id,"table":"facets","face":"x+"}));
+    assert_eq!(facets["total"], 8);
+    let facet = &facets["rows"][0];
+    assert_eq!(facet["face_id"], "x+");
+    let nodes = c.ok(
+        "results",
+        json!({"job_id":id,"table":"nodes","ids":facet["node_ids"]}),
+    );
+    for node in nodes["rows"].as_array().unwrap() {
+        assert_eq!(node["xyz_mm"][0], 100.);
+        close(&node["displacement_mm"][0], 0.005, 5e-9);
+    }
+    for component in ["xx", "yy", "zz", "xy", "yz", "zx"] {
+        let field = format!("{component}_mpa");
+        let probe = c.ok("probe", json!({"job_id":id,"field":field}));
+        for extreme in ["min", "max"] {
+            let value = &probe[extreme];
+            let element = c.ok(
+                "results",
+                json!({"job_id":id,"table":"elements","ids":[value["id"]]}),
+            );
+            let row = &element["rows"][0];
+            assert_eq!(row["centroid_mm"], value["xyz_mm"]);
+            assert_eq!(row["stress_mpa"][component], value["value"]);
+            assert_eq!(row["node_ids"].as_array().unwrap().len(), 4);
+            close(
+                &value["value"],
+                if component == "xx" { 10. } else { 0. },
+                1e-5,
+            );
+        }
+    }
+    let max = c.ok("probe", json!({"job_id":id,"field":"von_mises_mpa"}));
+    assert_eq!(max["max"]["id"], job["summary"]["max_von_mises_element"]);
+    assert_eq!(max["max"]["value"], job["summary"]["max_von_mises_mpa"]);
+    c.error(
+        "results",
+        json!({"job_id":id,"table":"nodes","ids":[189]}),
+        "invalid_input",
+    );
+    c.error(
+        "results",
+        json!({"job_id":id,"table":"nodes","face":"x+","ids":[0]}),
+        "invalid_input",
+    );
+    c.error(
+        "results",
+        json!({"job_id":id,"table":"nodes","offset":190}),
+        "invalid_input",
+    );
+    c.error(
+        "probe",
+        json!({"job_id":id,"face":"x+","field":"reaction_n"}),
+        "empty_selection",
+    );
+
+    for (format, path, total) in [
+        ("vtu", "mesh.vtu", 0),
+        ("nodes_csv", "nodes.csv", 189),
+        ("elements_csv", "elements.csv", 480),
+    ] {
+        let args = json!({"job_id":id,"format":format,"path":path});
+        let saved = c.ok("write", args.clone());
+        let contents = fs::read_to_string(dir.path().join(path)).unwrap();
+        assert_eq!(saved["bytes"], contents.len());
+        assert_eq!(saved["revision"], 1);
+        c.error("write", args, "file_error");
+        if total == 0 {
+            assert!(
+                contents.contains("NumberOfPoints=\"189\"")
+                    && contents.contains("NumberOfCells=\"480\"")
+            );
+            assert!(contents.contains("stress_mpa") && contents.contains("displacement_mm"));
+        } else {
+            assert_eq!(contents.lines().count(), total + 1);
+            let last = contents.lines().last().unwrap().split(',').next().unwrap();
+            assert_eq!(last, (total - 1).to_string());
+        }
+    }
+}
+
+#[test]
+fn progress_and_cancellation_use_job_ids_without_leaking_partial_data() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let mut metadata = meta();
+    metadata["progressToken"] = "watch".into();
+    let request = json!({"_meta":metadata,"name":"study_open",
+        "arguments":{"preset":"axial_bar","solve":true,"wait_ms":1000}});
+    let small = c.rpc("tools/call", request);
+    assert_eq!(small["result"]["structuredContent"]["state"], "succeeded");
+    assert!(!c.progress.is_empty());
+    assert!(c.progress.iter().all(|p| p["progressToken"] == "watch"));
+    assert!(c
+        .progress
+        .windows(2)
+        .all(|p| p[0]["progress"].as_u64() < p[1]["progress"].as_u64()));
+
+    let args = json!({"preset":"cantilever","mesh":{"divisions":[60,32,32]},
+        "request_key":"cancel-me","solve":true,"wait_ms":0});
+    let job = c.ok("study_open", args.clone());
+    assert_eq!(job["state"], "running");
+    let cancel = c.ok("job", json!({"request_key":"cancel-me","cancel":true}));
+    let done = finish(&mut c, cancel);
+    assert_eq!(done["state"], "cancelled");
+    assert_eq!(done["job_id"], job["job_id"]);
+    assert_eq!(c.ok("study_open", args)["state"], "cancelled");
+    c.error(
+        "results",
+        json!({"job_id":job["job_id"],"table":"elements"}),
+        "result_unavailable",
+    );
+}
+
+#[test]
+fn solver_failure_is_actionable_and_replayed_by_key() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let args = json!({"preset":"cantilever","request_key":"limited","solve":true,
+        "solver":{"max_iterations":1},"wait_ms":1000});
+    let failure = c.error("study_open", args.clone(), "solve_failed");
+    assert_eq!(failure["state"], "failed");
+    assert!(failure["job_id"].is_string() && failure["study_id"].is_string());
+    let again = c.error("study_open", args, "solve_failed");
+    assert_eq!(again, failure);
+    c.error("job", json!({"request_key":"limited"}), "solve_failed");
+}
+
+#[test]
+#[ignore = "requires Gmsh and examples/cad/bar.step and bar.stl"]
+fn imported_bar_face_selection_solve_and_reopen() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad");
+    for kind in ["step", "stl"] {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("nested");
+        fs::create_dir(&folder).unwrap();
+        let file_name = format!("bar.{kind}");
+        let source = folder.join(&file_name);
+        fs::copy(fixtures.join(&file_name), &source).unwrap();
+        let mut c = Client::spawn(&[dir.path()]);
+        let mut geometry = json!({"kind":kind,"path":format!("nested/{file_name}")});
+        if kind == "stl" {
+            geometry["scale_to_mm"] = 1.into();
+        }
+        let study=c.ok("study_open",json!({"geometry":geometry,"mesh":{"size_mm":5},
+            "material":{"name":"verification","young_mpa":200000,"poisson":0,"density_kg_m3":7850}}));
+        close(&study["mesh"]["volume_mm3"], 10000., 1e-6);
+        let id = &study["study_id"];
+        let mut face = |x: i32| {
+            let page = c.ok(
+                "faces",
+                json!({"study_id":id,"plane":{"axis":"x","at_mm":x},"expect_count":1}),
+            );
+            close(&page["rows"][0]["area_mm2"], 100., 1e-6);
+            page["rows"][0]["id"].clone()
+        };
+        let (fixed, pull) = (face(0), face(100));
+        let edit = json!({"study_id":id,"expected_revision":1,
+            "constraints":[{"face":fixed,"lock":[true,true,true]}],
+            "loads":[{"kind":"force","face":pull,"total_n":[1000,0,0]}]});
+        c.ok("study_edit", edit);
+        c.error(
+            "study_edit",
+            json!({"study_id":id,"expected_revision":2,"mesh":{"size_mm":4}}),
+            "reselect_faces",
+        );
+        let save = json!({"study_id":id,"expected_revision":2,"format":"study_json","path":"nested/solved.json"});
+        c.ok("write", save.clone());
+        let saved: Value =
+            serde_json::from_slice(&fs::read(folder.join("solved.json")).unwrap()).unwrap();
+        assert_eq!(saved["geometry"]["path"], file_name);
+        c.error(
+            "study_open",
+            json!({"study_path":"nested/solved.json","mesh":{"size_mm":4}}),
+            "reselect_faces",
+        );
+        let run = c.ok(
+            "study_open",
+            json!({"study_path":"nested/solved.json","solve":true}),
+        );
+        let done = finish(&mut c, run);
+        close(&done["summary"]["reaction_n"][0], -1000., 1e-3);
+        let tip = c.ok(
+            "probe",
+            json!({"job_id":done["job_id"],"field":"ux_mm","face":pull}),
+        );
+        close(&tip["min"]["value"], 0.005, 5e-9);
+        close(&tip["max"]["value"], 0.005, 5e-9);
+        let stress = c.ok("probe", json!({"job_id":done["job_id"],"field":"xx_mpa"}));
+        close(&stress["max"]["value"], 10., 1e-5);
+        fs::write(&source, "changed after import").unwrap();
+        let mut save = save;
+        save["path"] = json!("changed.json");
+        c.error("write", save, "file_error");
+        assert!(!dir.path().join("changed.json").exists());
+    }
+}
+
+#[test]
+#[ignore = "solves a million-node volume mesh and retains all element stresses"]
+fn million_node_solution_can_be_queried_at_both_ends_without_bulk_output() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok(
+        "study_open",
+        json!({
+            "geometry":{"kind":"block","size_mm":[100,100,100]},
+            "mesh":{"divisions":[99,99,99]},
+            "material":{"name":"verification","young_mpa":200000,"poisson":0,"density_kg_m3":7850},
+            "constraints":[{"face":"x-","lock":[true,true,true]}],
+            "loads":[{"kind":"force","face":"x+","total_n":[100000,0,0]}],
+            "solve":true,"request_key":"million","wait_ms":0
+        }),
+    );
+    assert!(run.to_string().len() < 4096);
+    let status = finish(&mut c, run);
+    assert_eq!(status["state"], "succeeded");
+    assert!(status.to_string().len() < 4096);
+    let id = &status["job_id"];
+    for (table, total) in [("nodes", 1_000_000), ("elements", 5_821_794)] {
+        let first = c.ok("results", json!({"job_id":id,"table":table}));
+        assert_eq!(first["total"], total);
+        assert_eq!(first["next_offset"], 8);
+        assert!(first.to_string().len() < 4096);
+        let last = c.ok(
+            "results",
+            json!({"job_id":id,"table":table,"offset":total-1,"limit":128}),
+        );
+        assert_eq!(last["rows"][0]["id"], total - 1);
+        assert_eq!(last["rows"].as_array().unwrap().len(), 1);
+        assert!(last["next_offset"].is_null());
+        let row = &last["rows"][0];
+        if table == "nodes" {
+            close(&row["displacement_mm"][0], 0.005, 5e-9);
+        } else {
+            close(&row["stress_mpa"]["xx"], 10., 1e-5);
+        }
+    }
+}
