@@ -51,8 +51,9 @@ uv run examples/mcp/plate.py target/release/rattle-mcp
 
 The [bracket example](../examples/mcp/bracket.py) starts from raw STEP. It
 picks the two bolt seats and the front ring by point and normal, checks that
-the bore center is empty and previews a 1 kN thrust. It solves, verifies the
-reaction and looks up the full stress tensor at the peak on a Z = 32 mm cut.
+the bore center is empty and previews a 1 kN thrust. It verifies the reaction,
+checks the ring's mean Y motion against strain energy and looks up the full
+stress tensor at the peak on a Z = 32 mm cut.
 
 ```sh
 uv run examples/mcp/bracket.py target/release/rattle-mcp --output bracket-run
@@ -80,8 +81,10 @@ If `state` is `running`, call `job` with `{"request_key":"bar-1","wait_ms":500}`
 until it finishes. On success, `summary` includes the backend, solve time,
 iterations, relative residual and tolerance, [force and moment balances](inspection.md),
 yield ratio, strain energy, displacement and von Mises peaks, their IDs and
-undeformed locations, and the signed vector or tensor there. Use `probe` for
-a face check or `results` for individual records.
+undeformed locations, and the signed vector or tensor there.
+`summary.max_von_mises_restrained_vertices` counts the [restrained vertices
+of the peak element](inspection.md#restraints-at-the-peak) (0–4) for that job.
+Use `probe` for a face check or `results` for individual records.
 
 | Tool | Purpose |
 | --- | --- |
@@ -92,9 +95,10 @@ a face check or `results` for individual records.
 | `study_edit` | Preview or commit validated settings, supports and loads together. |
 | `solve` | Start or reuse a solve for one revision. |
 | `job` | Poll, wait briefly or request cancellation by job ID or request key. |
-| `probe` | Find extrema, IDs and locations globally or on one face. |
+| `probe` | Find extrema, IDs, locations and optional area or volume means. |
 | `section` | [Cut through a solid](sections.md) to measure area, stress and integrated traction. |
 | `results` | Page nodes, elements, support reactions, boundary triangles or warnings. |
+| [`view`](#inspect-a-surface-or-result) | See the exterior, highlight a face or color a solved field in a PNG. |
 | `write` | Save a study or stream a completed job to VTU or CSV. |
 | `study_close` | Release a study, its jobs and request keys. Save first. |
 
@@ -165,6 +169,42 @@ allow for the gap between the CAD surface and its flat triangles. On this
 mesh, `"point_mm":[13,0,74],"tolerance_mm":0.1` picks the bore wall (`step:38`).
 Recheck the selection after remeshing.
 
+### Inspect a surface or result
+
+Call `view` when a picture helps. It renders the exterior mesh in memory,
+without a display, network access or file writes. Use the current study ID
+and revision for geometry, or a successful job ID and field for results.
+
+| What to inspect | Arguments |
+| --- | --- |
+| Undeformed geometry | `{"study_id":"STUDY","expected_revision":1}` |
+| Bracket ring selected above | `{"study_id":"STUDY","expected_revision":1,"face":"step:36","direction":"y-"}` |
+| Raw von Mises stress | `{"job_id":"JOB","field":"von_mises_mpa"}` |
+| Displacement magnitude with motion enlarged 20 times | `{"job_id":"JOB","field":"displacement_mm","deformation_scale":20}` |
+
+`direction` places the camera at `iso` (default, +X −Y +Z), `x+`, `x-`,
+`y+`, `y-`, `z+` or `z-`, looking toward the part. For example, use `z+`
+to look through the drilled plate. Only visible portions of the chosen
+face turn orange. If `face_visible` is false, try another direction.
+Confirm the ID, normal and area with `faces` before applying a load.
+
+The job keeps its solved mesh and revision after edits. Stress uses the
+owning tetrahedron's constant value in MPa. Displacement interpolates nodal
+magnitudes in mm. `range` gives the full solution's [minimum, maximum],
+including hidden values. The blue-to-red `legend_range` extends to zero for
+nearly uniform fields to avoid exaggerating numerical noise. Use `probe`
+for exact values and locations. `deformation_scale` changes the displayed
+positions only. Use 0 for undeformed (default), 1 for true motion, or a
+factor up to 1,000,000. Large factors can fold the displayed surface.
+
+The first content block mirrors the metadata as JSON text, including
+IDs, revision, field, direction, deformation scale, pixel dimensions and
+`mm_per_pixel` in the projection plane. The second is an MCP `image` block
+with `mimeType` of `image/png` and base64 `data`. Only this block carries the
+PNG (at most 800 × 704 pixels and 512 KiB before base64). The 32 KiB text
+limit still applies. For `invalid_view` or `view_limit`, try a different
+direction, smaller deformation or coarser mesh. Errors carry no image.
+
 ### Apply a checked batch
 
 This `study_edit` previews a change to the example block. Use the actual IDs
@@ -192,6 +232,11 @@ commit. The default is to commit.
   clears previous divisions. Use `null` to clear `divisions` or `min_size_mm`.
   [CAD sizing](cad.md) also supports `curvature_samples`, `feature_angle_deg`
   and `optimize`. Each mesh is capped at `max_nodes`, at most 1,000,000.
+  When a request exceeds the cap, `mesh_error` reports `stage`, `max_nodes`
+  and `observed_nodes`. Counts are exact for `block`, `surface` or `volume`.
+  Preflight checks (`preflight`, `face_sizes`) return a null count because
+  the mesh does not yet exist. Use the hint to adjust spacing and retry the
+  same revision. A failed edit leaves the previous mesh intact.
 - On STEP and STL, `study_open` and `study_edit` accept [local sizes](local-sizing.md)
   for up to 32 distinct faces. For example, add
   `"face_sizes":[{"face":"step:7","size_mm":0.5,"distance_mm":4}]` to `mesh`
@@ -316,6 +361,37 @@ ID. Face queries use distinct boundary nodes or adjacent tetrahedra.
 | `strain_xx`, `strain_yy`, `strain_zz` | Signed normal strain per element, dimensionless (mm/mm) |
 | `gamma_xy`, `gamma_yz`, `gamma_zx` | Engineering shear strain per element, dimensionless (γxy = 2εxy) |
 
+### Get weighted means from the same job
+
+Set `include_means:true` on a displacement or element probe to get **both**
+means alongside the usual extrema. For example, on the solved
+[STEP bracket](../examples/bracket/README.md), probe the loaded ring.
+
+```json
+{"job_id":"JOB","face":"step:36","field":"uy_mm","include_means":true}
+```
+
+- `mean_displacement_mm` is the signed [X, Y, Z] vector. Read index 1 for Y.
+  The demo ring moves about +0.244 mm in Y. For this single uniform load,
+  compare with `2 * summary.strain_energy_n_mm / 1000`. The `displacement_mm`
+  field still uses magnitudes for its extrema. No mean magnitude is reported.
+- `mean_von_mises_mpa` averages the raw von Mises values calculated separately
+  for each tetrahedron.
+- With `face`, the weight is undeformed triangle area. Each triangle contributes
+  the average of its three nodal displacement vectors and its owner's stress
+  value. All matching triangles count, even when they share an owner. The
+  response includes their total `area_mm2`.
+- Omit `face` to weight by undeformed tetrahedron volume and get `volume_mm3`.
+  Each tetrahedron contributes the average of its four nodal vectors and its
+  own von Mises value. Both rules integrate the linear displacement field
+  exactly on the mesh. Check mesh refinement separately.
+
+The option defaults to false. It leaves `count`, `min` and `max` tied to the
+requested field's distinct IDs. Reaction probes sum nodal forces in
+`resultant_n` and reject `include_means:true`.
+
+### Read individual records
+
 Use `results` with `{"job_id":"JOB","table":"elements","offset":0,"limit":8}`
 or request exact IDs with `{"job_id":"JOB","table":"nodes","ids":[0,1,7]}`.
 IDs start at zero. Exact IDs are sorted and deduplicated. A face filter
@@ -404,6 +480,7 @@ Malformed protocol requests and unknown tools use JSON-RPC errors.
 cargo test --locked -p rattle-mcp
 cargo test --locked -p rattle-mcp --test analysis imported_bar -- --ignored
 cargo test --locked -p rattle-mcp --test point_faces -- --ignored
+cargo test --locked -p rattle-mcp --test means -- --ignored
 cargo test --locked -p rattle-mcp million_node -- --ignored
 ```
 
@@ -411,3 +488,14 @@ The first command launches real stdio processes for both protocol versions,
 including retries, cancellation, numeric checks and file safety. The bar and
 bracket tests require Gmsh. The final opt-in checks solve a million-node block
 and check bounded pages at both ends of the result tables.
+
+The optional [SDK image check](../crates/mcp/tests/sdk_view.py) exercises
+both auto and legacy mode. With `--million` it reports five round trips per
+view after solving, including stdio and SDK handling. The Rust image tests
+decode the PNGs and check pixels. The ignored plate test needs Gmsh.
+
+```sh
+uv run crates/mcp/tests/sdk_view.py target/release/rattle-mcp
+uv run crates/mcp/tests/sdk_view.py target/release/rattle-mcp --million
+cargo test --locked -p rattle-mcp --test view -- --include-ignored
+```

@@ -124,6 +124,7 @@ For j In {{0:#localData()-1:3}}
   surfaceCost = Min(localAreaWork, area/finest^2);
   volumeCost = Min(localVolumeWork, volume/finest^3);
   If (length > 4*limit*s || surfaceCost > 4*limit || volumeCost > 4*limit)
+    Printf("face_sizes") > "node-limit.txt";
     Error("face_sizes too fine for max_nodes=%.0f. Increase the local size_mm or reduce distance_mm.", limit);
   EndIf
   Field[j+1] = Constant;

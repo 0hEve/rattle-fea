@@ -91,7 +91,7 @@ fn strain(job: &Job, stress: core::Tensor) -> core::Tensor {
     core::elastic_strain(stress, m.young_mpa, m.poisson)
 }
 
-fn magnitude([x, y, z]: V3) -> f64 {
+pub fn magnitude([x, y, z]: V3) -> f64 {
     x.hypot(y).hypot(z)
 }
 
@@ -100,6 +100,7 @@ fn magnitude([x, y, z]: V3) -> f64 {
 struct Selection {
     count: usize,
     ids: Option<Vec<usize>>,
+    face: Option<usize>,
 }
 
 impl Selection {
@@ -189,6 +190,7 @@ impl Selection {
         Ok(Self {
             count: ids.as_ref().map_or(size, Vec::len),
             ids,
+            face,
         })
     }
 }
@@ -261,6 +263,13 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
         Field::Reaction(_) => "reactions",
         Field::Stress(_) | Field::Principal(_) | Field::Strain(_) | Field::VonMises => "elements",
     };
+    let include_means = args["include_means"] == true;
+    if include_means && table == "reactions" {
+        return Err(Failure::invalid(
+            "Reactions are nodal forces. Omit include_means for their resultant_n or probe displacement_mm for geometric means.",
+        )
+        .with("field", "arguments.include_means"));
+    }
     let selection = Selection::new(&job.snapshot, &solution, table, args)?;
     if selection.count == 0 {
         return Err(Failure::new(
@@ -308,6 +317,30 @@ pub fn probe(job: &Job, args: &Value, call: &Call) -> Result<Value> {
     let mut data = json!({"field":field,"table":table,"count":selection.count,"min":point(min),"max":point(max)});
     if table == "reactions" {
         data["resultant_n"] = json!(resultant);
+    }
+    if include_means {
+        call.check()?;
+        let means = core::field_means(
+            mesh,
+            &solution.displacement,
+            &solution.stress,
+            selection.face,
+        )
+        .map_err(|error| {
+            Failure::new(
+                "invalid_means",
+                error.to_string(),
+                "Check geometry, loads and units.",
+            )
+        })?;
+        let measure = if selection.face.is_some() {
+            "area_mm2"
+        } else {
+            "volume_mm3"
+        };
+        data[measure] = json!(means.measure);
+        data["mean_displacement_mm"] = json!(means.mean_displacement_mm);
+        data["mean_von_mises_mpa"] = json!(means.mean_von_mises_mpa);
     }
     if let Some(face) = args.get("face") {
         data["face"] = face.clone();

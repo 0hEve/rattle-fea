@@ -15,8 +15,8 @@ use crate::{
     faces,
     files::{self, Source, Workspace},
     jobs::Jobs,
-    protocol::Call,
-    results, schema, short, Failure, Result,
+    protocol::{Call, Output},
+    results, schema, short, view, Failure, Result,
 };
 
 mod section;
@@ -35,6 +35,12 @@ impl Model {
         let geometry = source.map(|s| s.geometry(&study.geometry));
         let geometry = geometry.as_ref().unwrap_or(&study.geometry);
         let mesh = core::build_mesh(geometry, &study.mesh).map_err(|error| {
+            if let Some(limit) = error.downcast_ref::<core::mesh::NodeLimit>() {
+                return Failure::new("mesh_error", limit.message(), limit.hint())
+                    .with("stage", limit.stage)
+                    .with("max_nodes", limit.max_nodes)
+                    .with("observed_nodes", limit.observed_nodes);
+            }
             Failure::new(
                 "mesh_error",
                 format!("{error:#}"),
@@ -221,7 +227,7 @@ impl Server {
         }
     }
 
-    pub fn call(&mut self, name: &str, args: &Value, call: &Call) -> Result<Value> {
+    pub fn call(&mut self, name: &str, args: &Value, call: &Call) -> Result<Output> {
         match name {
             "materials" => {
                 Ok(json!({"materials":core::materials(),"default":Study::default().material.name}))
@@ -238,7 +244,7 @@ impl Server {
             "faces" => faces::list(&self.project(args)?.current, args),
             "solve" => {
                 if let Some(job) = self.jobs.retry(args)? {
-                    return job.status(args, call, true);
+                    return job.status(args, call, true).map(Output::Data);
                 }
                 let snapshot = self.project(args)?.current.clone();
                 self.jobs.start(snapshot, args)?.status(args, call, true)
@@ -247,9 +253,22 @@ impl Server {
             "results" => results::rows(self.jobs.get(args)?, args),
             "probe" => results::probe(self.jobs.get(args)?, args, call),
             "section" => section::inspect(self.jobs.get(args)?, args),
+            "view" => return self.view(args, call),
             "write" => self.write(args, call),
             _ => unreachable!("Only declared tools reach the server"),
         }
+        .map(Output::Data)
+    }
+
+    fn view(&self, args: &Value, call: &Call) -> Result<Output> {
+        let source = match (args.get("study_id"), args.get("expected_revision"), args.get("job_id"), args.get("field")) {
+            (Some(_), Some(_), None, None) if args.get("deformation_scale").is_none() =>
+                view::Source::Study(&self.project(args)?.current),
+            (None, None, Some(_), Some(_)) if args.get("face").is_none() =>
+                view::Source::Job(self.jobs.get(args)?),
+            _ => return Err(Failure::invalid("Use study_id and expected_revision with optional face, or job_id and field with optional deformation_scale")),
+        };
+        view::render(source, args, call)
     }
 
     fn project(&self, args: &Value) -> Result<&Project> {

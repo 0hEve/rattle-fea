@@ -76,6 +76,30 @@ fn mesh_warnings_reach_inspection_summary_and_results_once() {
 }
 
 #[test]
+fn peak_restraints_belong_to_the_solved_revision() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok("study_open", json!({"preset":"cantilever","solve":true}));
+    let original = finish(&mut c, run);
+    let study = &original["study_id"];
+    // The default peak is near the clamp but shares no vertex with it.
+    assert_eq!(original["summary"]["max_von_mises_restrained_vertices"], 0);
+    c.ok(
+        "study_edit",
+        json!({"study_id":study,"expected_revision":1,"constraints":[
+            {"face":"x-","lock":[true,true,true]},
+            {"face":"y-","lock":[false,true,false]},
+            {"face":"y+","lock":[false,true,false]}
+        ]}),
+    );
+    let run = c.ok("solve", json!({"study_id":study,"expected_revision":2}));
+    let guided = finish(&mut c, run);
+    assert_eq!(guided["summary"]["max_von_mises_restrained_vertices"], 3);
+    let old = c.ok("job", json!({"job_id":original["job_id"]}));
+    assert_eq!(old["summary"]["max_von_mises_restrained_vertices"], 0);
+}
+
+#[test]
 fn principal_stress_and_strain_keep_the_load_sign_and_the_solved_material() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
@@ -526,6 +550,11 @@ fn progress_and_cancellation_use_job_ids_without_leaking_partial_data() {
         json!({"job_id":job["job_id"],"table":"elements"}),
         "result_unavailable",
     );
+    c.error(
+        "view",
+        json!({"job_id":job["job_id"],"field":"von_mises_mpa"}),
+        "result_unavailable",
+    );
 }
 
 #[test]
@@ -539,6 +568,14 @@ fn solver_failure_is_actionable_and_replayed_by_key() {
     assert!(failure["job_id"].is_string() && failure["study_id"].is_string());
     let again = c.error("study_open", args, "solve_failed");
     assert_eq!(again, failure);
+    assert_eq!(
+        c.error(
+            "view",
+            json!({"job_id":failure["job_id"],"field":"displacement_mm"}),
+            "solve_failed"
+        ),
+        failure
+    );
     assert_eq!(
         c.error("job", json!({"request_key":"limited"}), "solve_failed"),
         failure

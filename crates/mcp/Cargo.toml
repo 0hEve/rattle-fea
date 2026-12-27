@@ -11,6 +11,12 @@ serde_json.workspace = true
 tempfile.workspace = true
 rattle-core.workspace = true
 clap.workspace = true
+base64 = "0.22"
+png = "0.18"
+glam = "0.30"
+# Reuse the desktop's bundled typeface and rasterizer without any GUI or system fonts.
+ab_glyph = "0.2"
+epaint_default_fonts = "0.33"
 
 # Pin file operations to directory handles even if a workspace path is replaced.
 [target.'cfg(unix)'.dependencies]

@@ -47,8 +47,8 @@ impl Desktop {
             "Peak von Mises",
             s.max_von_mises_mpa,
             "MPa",
-            "Element",
-            s.max_von_mises_element,
+            format!("Element {}", s.max_von_mises_element),
+            Some(s.max_von_mises_restrained_vertices),
         ) {
             self.display.field = Field::VonMises;
         }
@@ -57,8 +57,8 @@ impl Desktop {
             "Max displacement",
             s.max_displacement_mm,
             "mm",
-            "Node",
-            s.max_displacement_node,
+            format!("Node {}", s.max_displacement_node),
+            None,
         ) {
             self.display.field = Field::Displacement;
         }
@@ -230,7 +230,14 @@ fn component_table<const N: usize>(
     }
 }
 
-fn metric(ui: &mut Ui, label: &str, value: f64, unit: &str, entity: &str, index: usize) -> bool {
+fn metric(
+    ui: &mut Ui,
+    label: &str,
+    value: f64,
+    unit: &str,
+    location: String,
+    restrained_vertices: Option<usize>,
+) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(r, 5.0, if response.hovered() { SELECTED } else { HOVER });
@@ -244,7 +251,7 @@ fn metric(ui: &mut Ui, label: &str, value: f64, unit: &str, entity: &str, index:
     p.text(
         r.right_top() + vec2(-10.0, 8.0),
         Align2::RIGHT_TOP,
-        format!("{entity} {index}"),
+        location,
         FontId::proportional(11.5),
         DIM,
     );
@@ -255,15 +262,30 @@ fn metric(ui: &mut Ui, label: &str, value: f64, unit: &str, entity: &str, index:
         FontId::proportional(23.0),
         TEXT,
     );
-    p.text(
+    let unit_rect = p.text(
         rect.right_bottom() + vec2(6.0, -3.0),
         Align2::LEFT_BOTTOM,
         unit,
         FontId::proportional(13.0),
         DIM,
     );
+    if let Some(n) = restrained_vertices.filter(|&n| n > 0) {
+        let cue = p.layout_no_wrap(format!("{n}/4 restrained"), FontId::proportional(11.5), DIM);
+        let pos = r.right_bottom() - cue.size() - vec2(10.0, 9.0);
+        if pos.x >= unit_rect.right() + 6.0 {
+            p.galley(pos, cue, DIM);
+        }
+    }
     response
-        .on_hover_text(format!("Show field    {value} {unit}"))
+        .on_hover_ui(|ui| {
+            ui.label(format!("Show field    {value} {unit}"));
+            if let Some(n) = restrained_vertices {
+                ui.label(format!("Vertices with at least one locked axis    {n} of 4"));
+                if n > 0 {
+                    ui.label("Peaks at restraints can be mesh-sensitive. Refine the mesh and compare the peak value and location.");
+                }
+            }
+        })
         .clicked()
 }
 

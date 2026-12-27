@@ -66,12 +66,13 @@ impl Client {
             .lines
             .recv_timeout(Duration::from_secs(30))
             .expect("Missing response");
+        let reply: Value = serde_json::from_str(&line).expect("stdout must contain only JSON");
+        let image = reply["result"]["content"][1]["type"] == "image";
         assert!(
-            line.len() < 100 * 1024,
+            line.len() < if image { 768 * 1024 } else { 100 * 1024 },
             "Unexpectedly large frame of {} bytes",
             line.len()
         );
-        let reply: Value = serde_json::from_str(&line).expect("stdout must contain only JSON");
         assert_eq!(reply["jsonrpc"], "2.0");
         reply
     }
@@ -104,6 +105,10 @@ impl Client {
         assert!(reply.get("error").is_none(), "{reply}");
         let result = &reply["result"];
         assert_eq!(result["isError"], err, "{result}");
+        assert_eq!(
+            result["content"].as_array().unwrap().len(),
+            if name == "view" && !err { 2 } else { 1 }
+        );
         assert_eq!(result["content"][0]["type"], "text");
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.len() <= 32 * 1024);

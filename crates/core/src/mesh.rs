@@ -6,6 +6,43 @@ use std::collections::HashSet;
 
 mod block;
 
+/// A block count is exact before allocation. CAD preflight can reject a
+/// spacing request before the mesher has produced any nodes.
+#[derive(Debug)]
+pub struct NodeLimit {
+    pub stage: &'static str,
+    pub max_nodes: usize,
+    pub observed_nodes: Option<usize>,
+}
+
+impl NodeLimit {
+    pub fn message(&self) -> String {
+        let reason = match self.observed_nodes {
+            Some(n) => format!("The {} mesh needs {n} nodes, exceeding", self.stage),
+            None if self.stage == "face_sizes" => "Local face_sizes too fine for".into(),
+            None => "Requested CAD spacing is too fine for".into(),
+        };
+        format!("{reason} max_nodes={}.", self.max_nodes)
+    }
+
+    pub fn hint(&self) -> &'static str {
+        match self.stage {
+            "block" => "Reduce divisions or, if divisions are unset, increase size_mm.",
+            "preflight" => "Check the imported units and increase size_mm.",
+            "face_sizes" => "Increase the local size_mm or reduce distance_mm.",
+            _ => "Increase size_mm or min_size_mm. Check curvature_samples and local face_sizes.",
+        }
+    }
+}
+
+impl std::fmt::Display for NodeLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.message(), self.hint())
+    }
+}
+
+impl std::error::Error for NodeLimit {}
+
 /// Mesh a block locally or import a STEP/STL solid through the CAD backend.
 /// A block uses explicit division counts when supplied. Otherwise each axis
 /// gets enough cells to keep its spacing at or below the target size.
