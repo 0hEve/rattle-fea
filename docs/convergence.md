@@ -115,3 +115,25 @@ finish below 0.2% for nodal displacement vectors, 5% for the full symmetric
 stress tensor and 2% for von Mises stress. Both stress comparisons use
 tetrahedron volumes as weights and analytical values at the centroids.
 Each shear component appears twice in the tensor.
+
+### Independent check of five load revisions
+
+Run the [MCP regression](../tools/validation/sphere.py) with Gmsh, uv and
+Python 3.12 or newer. It pins its dependencies and uses a temporary study copy.
+
+```sh
+cargo build --release --locked -p rattle-mcp
+uv run tools/validation/sphere.py target/release/rattle-mcp
+```
+
+The cases cover pressure alone, mixed loads with positive and negative
+pressure, gravity alone and a material change. The force on x = 0 has both
+normal and tangential components. After the last edit, the script
+rechecks every job, reads its VTU with meshio and selects boundaries by
+coordinates for an independent direct solve with scikit-fem.
+
+Displacement vectors and magnitudes, reactions, full stress tensors and
+von Mises stress must each agree within `1e-7` of the field’s absolute
+reference peak. The script checks force and moment balance, strain energy
+and a solver residual of at most `1e-10`. This compares solvers on one mesh.
+The refinement test above measures discretization error.
