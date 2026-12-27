@@ -1,13 +1,19 @@
 use anyhow::Result;
 use rattle_core::{
-    build_mesh,
-    section::{cut, Axis},
-    solve, Cancel, Geometry, Mesh, MeshSettings, Study,
+    build_mesh, prepare,
+    section::{cut, cut_solved, Axis},
+    solve, Cancel, Geometry, Load, Mesh, MeshSettings, Solution, Study, V3,
 };
 use std::{f64::consts::PI, path::Path};
 
 fn close(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "{a} vs {b} (tolerance {tol})");
+}
+
+fn close_vector(actual: V3, expected: V3, tol: f64) {
+    for (a, b) in actual.into_iter().zip(expected) {
+        close(a, b, tol);
+    }
 }
 
 fn block(divisions: [usize; 3]) -> Mesh {
@@ -21,14 +27,23 @@ fn block(divisions: [usize; 3]) -> Mesh {
     .unwrap()
 }
 
+fn bar() -> Study {
+    serde_json::from_str(include_str!("../../../examples/bar.json")).unwrap()
+}
+
+fn solved(study: &Study) -> Result<(Mesh, Solution, Vec<V3>)> {
+    let mesh = build_mesh(&study.geometry, &study.mesh)?;
+    let loads = prepare(&mesh, study)?.forces;
+    let solution = solve(&mesh, study, &Cancel::new(false), &|_, _| {})?;
+    Ok((mesh, solution, loads))
+}
+
 #[test]
 fn solved_bar_recovers_area_and_axial_force_on_and_between_element_faces() -> Result<()> {
-    let study: Study = serde_json::from_str(include_str!("../../../examples/bar.json"))?;
-    let mesh = build_mesh(&study.geometry, &study.mesh)?;
-    let solution = solve(&mesh, &study, &Cancel::new(false), &|_, _| {})?;
+    let (mesh, solution, loads) = solved(&bar())?;
     for at in [0., 1.25, 50., 50.1, 100.] {
         let mut areas = Vec::new();
-        let section = cut(&mesh, Some(&solution.stress), Axis::X, at, |tri| {
+        let section = cut_solved(&mesh, &solution, &loads, Axis::X, at, |tri| {
             let [a, b, c] = tri.vertices_mm;
             assert!(tri.vertices_mm.iter().all(|p| p[0] == at));
             let area = ((b[1] - a[1]) * (c[2] - a[2]) - (c[1] - a[1]) * (b[2] - a[2])) / 2.;
@@ -49,10 +64,103 @@ fn solved_bar_recovers_area_and_axial_force_on_and_between_element_faces() -> Re
                 rattle_core::von_mises(solution.stress[point.element_id])
             );
         }
-        for (f, expected) in stress.resultant_n.into_iter().zip([1000., 0., 0.]) {
-            close(f, expected, 1e-5);
-        }
+        close_vector(stress.resultant_n, [1000., 0., 0.], 1e-5);
+        let comparison = section.free_body.unwrap();
+        close_vector(comparison.positive_side_nodal_n, [1000., 0., 0.], 1e-10);
+        close_vector(comparison.resultant_minus_nodal_n, [0.; 3], 1e-5);
     }
+    // Both the loaded and supported faces straddle this plane. A zero
+    // reference force is valid, including for the difference in N.
+    let section = cut_solved(&mesh, &solution, &loads, Axis::Y, 5., |_| {})?;
+    let comparison = section.free_body.unwrap();
+    close_vector(comparison.positive_side_nodal_n, [0.; 3], 1e-5);
+    close_vector(comparison.resultant_minus_nodal_n, [0.; 3], 1e-5);
+    Ok(())
+}
+
+#[test]
+fn positive_side_includes_reactions_and_loads_on_the_same_support() -> Result<()> {
+    let mut study = bar();
+    study.constraints[0].face = "x+".into();
+    study.loads = vec![
+        Load::Force {
+            face: "x-".into(),
+            total_n: [900., 0., 0.],
+        },
+        Load::Force {
+            face: "x+".into(),
+            total_n: [-100., 45., -22.],
+        },
+    ];
+    let (mesh, solution, loads) = solved(&study)?;
+    close_vector(solution.summary.reaction_n, [-800., -45., 22.], 1e-5);
+    for at in [0., 50., 100.] {
+        let section = cut_solved(&mesh, &solution, &loads, Axis::X, at, |_| {})?;
+        // Compression is negative on the +X normal even at the upper end.
+        close_vector(section.stress.unwrap().resultant_n, [-900., 0., 0.], 1e-5);
+        let comparison = section.free_body.unwrap();
+        close_vector(comparison.positive_side_nodal_n, [-900., 0., 0.], 1e-5);
+        close_vector(comparison.resultant_minus_nodal_n, [0.; 3], 1e-5);
+    }
+    Ok(())
+}
+
+#[test]
+fn crossing_face_loads_and_gravity_are_split_by_node_not_clipped() -> Result<()> {
+    let mut study = bar();
+    study.mesh.divisions = Some([2, 1, 1]);
+    study.loads = vec![
+        Load::Force {
+            face: "z+".into(),
+            total_n: [40., 0., 0.],
+        },
+        Load::Pressure {
+            face: "y+".into(),
+            mpa: 0.1,
+        },
+        Load::Gravity {
+            acceleration_m_s2: [0., 0., -10.],
+        },
+    ];
+    let (mesh, solution, loads) = solved(&study)?;
+    // Two equal cells distribute each uniform load 1/4, 1/2, 1/4 across X.
+    // The clamp at X = 0 is excluded, even when cutting right at the clamp.
+    let total = [40., -100., -0.785];
+    for (at, share) in [
+        (0., 0.75),
+        (50.0_f64.next_down(), 0.75),
+        (50., 0.25),
+        (75., 0.25),
+        (100., 0.25),
+    ] {
+        let expected = total.map(|f| f * share);
+        let section = cut_solved(&mesh, &solution, &loads, Axis::X, at, |_| {})?;
+        let raw = cut(&mesh, Some(&solution.stress), Axis::X, at, |_| {})?;
+        let integrated = raw.stress.unwrap().resultant_n;
+        assert_eq!(section.stress.unwrap().resultant_n, integrated);
+        let comparison = section.free_body.unwrap();
+        close_vector(comparison.positive_side_nodal_n, expected, 1e-12);
+        close_vector(
+            comparison.resultant_minus_nodal_n,
+            std::array::from_fn(|i| integrated[i] - expected[i]),
+            1e-12,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn solved_section_rejects_mismatched_and_nonfinite_nodal_fields() -> Result<()> {
+    let mut study = Study::default();
+    study.mesh.divisions = Some([1; 3]);
+    let (mesh, mut solution, mut loads) = solved(&study)?;
+    let inspect = |s: &Solution, f: &[V3]| cut_solved(&mesh, s, f, Axis::X, 60., |_| {});
+    assert!(inspect(&solution, &loads[1..]).is_err());
+    loads.last_mut().unwrap()[2] = f64::NAN;
+    assert!(inspect(&solution, &loads).is_err());
+    loads.last_mut().unwrap()[2] = 0.;
+    solution.reactions.pop();
+    assert!(inspect(&solution, &loads).is_err());
     Ok(())
 }
 
