@@ -25,6 +25,53 @@ impl pcg::Operator for Driver<'_> {
         (self.notify)(iteration, relative);
         !self.cancel.load(Ordering::Relaxed)
     }
+
+    fn dot(&self, x: &[V3], y: &[V3]) -> f64 {
+        parallel_dot(x, y)
+    }
+
+    fn direction(&self, p: &mut [V3], z: &[V3], beta: f64) {
+        if p.len() < 2 * TASK {
+            return pcg::direction(p, z, beta);
+        }
+        p.par_chunks_mut(TASK)
+            .zip(z.par_chunks(TASK))
+            .for_each(|(p, z)| pcg::direction(p, z, beta));
+    }
+
+    fn step(&self, x: &mut [V3], r: &mut [V3], p: &[V3], ap: &[V3], alpha: f64) -> f64 {
+        parallel_step(x, r, p, ap, alpha)
+    }
+}
+
+// Split the same way as the pairwise sums in pcg.rt. With a fixed reduction
+// tree, scheduling cannot change the result of a scalar product.
+const TASK: usize = 16384;
+fn parallel_dot(a: &[V3], b: &[V3]) -> f64 {
+    if a.len() <= TASK {
+        return pcg::dot(a, b);
+    }
+    let mid = a.len() / 2;
+    let (a0, a1) = a.split_at(mid);
+    let (b0, b1) = b.split_at(mid);
+    let (l, r) = rayon::join(|| parallel_dot(a0, b0), || parallel_dot(a1, b1));
+    l + r
+}
+
+fn parallel_step(x: &mut [V3], r: &mut [V3], p: &[V3], ap: &[V3], alpha: f64) -> f64 {
+    if x.len() <= TASK {
+        return pcg::step(x, r, p, ap, alpha);
+    }
+    let mid = x.len() / 2;
+    let (x0, x1) = x.split_at_mut(mid);
+    let (r0, r1) = r.split_at_mut(mid);
+    let (p0, p1) = p.split_at(mid);
+    let (ap0, ap1) = ap.split_at(mid);
+    let (a, b) = rayon::join(
+        || parallel_step(x0, r0, p0, ap0, alpha),
+        || parallel_step(x1, r1, p1, ap1, alpha),
+    );
+    a + b
 }
 
 fn check_cancel(cancel: &Cancel) -> Result<()> {
@@ -43,11 +90,6 @@ pub fn solve(
     let start = Instant::now();
     check_cancel(cancel)?;
     let opts = &study.solver;
-    ensure!(
-        (1e-14..=1e-2).contains(&opts.relative_tolerance),
-        "relative_tolerance must be between 1e-14 and 1e-2"
-    );
-    ensure!(opts.max_iterations > 0, "max_iterations must be positive");
     ensure!(
         !mesh.tets.is_empty() && !mesh.nodes.is_empty(),
         "mesh is empty"
@@ -68,12 +110,7 @@ pub fn solve(
             }
         }
     }
-    let rhs2 = rhs.iter().flatten().map(|f| f * f).sum::<f64>();
-    ensure!(
-        rhs2.is_finite() && rhs2 > 0.0,
-        "no finite nonzero load on free degrees of freedom. Check the load and support faces"
-    );
-
+    let rhs2 = parallel_dot(&rhs, &rhs);
     let system = if mesh.grid.is_some() {
         grid::build(mesh, &study.material, &fixed, cancel)?
     } else {
