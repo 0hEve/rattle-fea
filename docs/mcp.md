@@ -132,6 +132,25 @@ Length and normal tolerances default to 10⁻⁶. A curved face can have a short
 or zero mean normal. `expect_count` applies before pagination. A mismatch
 returns the observed count and up to six candidate IDs.
 
+Use `point_mm:[x,y,z]` in `faces` or `expect_faces` to pick a face at a known
+location. A face matches if the shortest Euclidean distance to any of its
+undeformed mesh triangles is at most `tolerance_mm` (default 10⁻⁶ mm).
+An edge or vertex can match several faces. Aim inside the face and use
+`expect_count:1`. The returned `point_mm` is a sample vertex on the face.
+
+For the [STEP bracket](../examples/bracket/README.md), root the server at
+`examples` and call `study_open` with `{"study_path":"bracket/bracket.json"}`.
+This `faces` call picks the flat metal on the front ring (`step:36`).
+
+```json
+{"study_id":"STUDY","point_mm":[-17,-15,74],"expect_count":1}
+```
+
+The ring center `[0,-15,74]` is in the hole and matches zero faces. On curves,
+allow for the gap between the CAD surface and its flat triangles. On this
+mesh, `"point_mm":[13,0,74],"tolerance_mm":0.1` picks the bore wall (`step:38`).
+Recheck the selection after remeshing.
+
 ### Apply a checked batch
 
 This `study_edit` previews a change to the example block. Use the actual IDs
@@ -331,10 +350,11 @@ Malformed protocol requests and unknown tools use JSON-RPC errors.
 ```sh
 cargo test --locked -p rattle-mcp
 cargo test --locked -p rattle-mcp --test analysis imported_bar -- --ignored
+cargo test --locked -p rattle-mcp --test point_faces -- --ignored
 cargo test --locked -p rattle-mcp million_node -- --ignored
 ```
 
 The first command launches real stdio processes for both protocol versions,
-including retries, cancellation, numeric checks and file safety. The second
-requires Gmsh. The final opt-in checks allocate large meshes and solve a
-million-node block, checking bounded pages at both ends of the result tables.
+including retries, cancellation, numeric checks and file safety. The bar and
+bracket tests require Gmsh. The final opt-in checks solve a million-node block
+and check bounded pages at both ends of the result tables.
