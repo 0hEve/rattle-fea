@@ -1,4 +1,4 @@
-use rattle_core::mesh::describe_faces;
+use rattle_core::mesh::{describe_faces, tet_point_weights};
 use rattle_core::{
     build_mesh, build_mesh_cancellable, mesh_stats, Cancel, Facet, Geometry, Mesh, MeshSettings,
     MAX_NODES, V3,
@@ -114,6 +114,29 @@ fn unit_cube_uses_all_six_diagonal_paths() {
 }
 
 #[test]
+fn point_weights_resolve_both_sides_of_a_translated_oblique_face() {
+    let at = |p: V3| p.map(|x| 1e12 + x);
+    let a = at([0.; 3]);
+    let b = at([4., 2., 1.]);
+    let c = at([-1., 3., 1.]);
+    let upper = [a, b, c, at([2., -1., 4.])];
+    let lower = [a, c, b, at([-2., 1., -4.])];
+    let inside = at([19. / 16., 11. / 16., 39. / 16.]);
+    assert_eq!(
+        tet_point_weights(upper, inside),
+        Some([1., 2., 5., 8.].map(|w| w / 16.))
+    );
+    let face = at([0.75, 1.25, 0.5]);
+    for tet in [upper, lower] {
+        assert_eq!(tet_point_weights(tet, face), Some([0.5, 0.25, 0.25, 0.]));
+    }
+    // Both element boxes still contain the point one representable step away.
+    let below = [face[0], face[1], face[2].next_down()];
+    assert!(tet_point_weights(upper, below).is_none());
+    assert!(tet_point_weights(lower, below).is_some());
+}
+
+#[test]
 fn interiors_pair_and_every_exterior_triangle_points_out_of_its_unique_owner() {
     let mesh = block([7.0, 5.0, 3.0], [2, 3, 4]);
     let mut incident: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
@@ -204,6 +227,18 @@ fn right_tet() -> Mesh {
         facets: vec![facet([0, 1, 2]), facet([0, 3, 1])],
         ..Mesh::default()
     }
+}
+
+#[test]
+fn point_weights_do_not_round_a_near_miss_onto_a_face() {
+    let mesh = right_tet();
+    let tet = mesh.vertices(mesh.tets[0]);
+    // x/2 + y/3 + z/4 rounds to 1 for both points.
+    assert_eq!(
+        tet_point_weights(tet, [0.5, 0.75, 2.]),
+        Some([0., 0.25, 0.25, 0.5])
+    );
+    assert!(tet_point_weights(tet, [0.5, 0.75, 2_f64.next_up()]).is_none());
 }
 
 #[test]

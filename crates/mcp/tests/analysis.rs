@@ -753,6 +753,156 @@ fn saved_step_with_reused_end_tags_needs_fresh_picks() {
 }
 
 #[test]
+fn point_results_interpolate_inside_the_solved_mesh_after_remeshing() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let job = axial(&mut c);
+    c.ok(
+        "study_edit",
+        json!({"study_id":job["study_id"],"expected_revision":1,"mesh":{"divisions":[1,1,1]}}),
+    );
+    let point = [44.6875, 4.0625, 2.5];
+    let page = c.ok(
+        "results",
+        json!({"job_id":job["job_id"],"table":"elements","point_mm":point}),
+    );
+    assert_eq!(page["revision"], 1);
+    assert_eq!(page["point_mm"], json!(point));
+    assert_eq!(page["total"], 1);
+    assert!(page["next_offset"].is_null());
+    let row = &page["rows"][0];
+    assert_eq!(row["id"], 48);
+    assert_eq!(row["node_ids"], json!([8, 9, 30, 93]));
+    assert_eq!(row["centroid_mm"], json!([43.75, 2.5, 1.25]));
+    assert_eq!(
+        row["barycentric_weights"],
+        json!([0.0625, 0.125, 0.3125, 0.5])
+    );
+    close(&row["stress_mpa"]["xx"], 10., 1e-5);
+    close(&row["engineering_strain"]["xx"], 0.00005, 1e-10);
+    for (k, u) in [point[0] * 0.00005, 0., 0.].into_iter().enumerate() {
+        close(&row["point_displacement_mm"][k], u, 1e-9);
+    }
+}
+
+#[test]
+fn point_results_page_distinct_raw_stresses_on_a_shared_face() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok("study_open", json!({"preset":"cantilever","solve":true}));
+    let job = finish(&mut c, run);
+    let id = &job["job_id"];
+    let mut query = json!({"job_id":id,"table":"elements","point_mm":[3,3,1],"limit":1});
+    let first = c.ok("results", query.clone());
+    assert_eq!(first["total"], 2);
+    assert_eq!(first["next_offset"], 1);
+    query["offset"] = first["next_offset"].clone();
+    let last = c.ok("results", query.clone());
+    assert_eq!(last["total"], 2);
+    assert!(last["next_offset"].is_null());
+    let raw = c.ok(
+        "results",
+        json!({"job_id":id,"table":"elements","ids":[0,2]}),
+    );
+    assert_ne!(raw["rows"][0]["stress_mpa"], raw["rows"][1]["stress_mpa"]);
+    // The shared triangle has vertices 0, 32 and 249 on the 4 mm grid.
+    let nodes = c.ok(
+        "results",
+        json!({"job_id":id,"table":"nodes","ids":[0,32,249]}),
+    );
+    for (i, page) in [first, last].into_iter().enumerate() {
+        let mut row = page["rows"][0].clone();
+        let fields = row.as_object_mut().unwrap();
+        let u = fields.remove("point_displacement_mm").unwrap();
+        fields.remove("barycentric_weights").unwrap();
+        assert_eq!(row, raw["rows"][i]);
+        for k in 0..3 {
+            let value = |n: usize| nodes["rows"][n]["displacement_mm"][k].as_f64().unwrap();
+            close(
+                &u[k],
+                0.25 * value(0) + 0.5 * value(1) + 0.25 * value(2),
+                1e-14,
+            );
+        }
+        assert!(u[2].as_f64().unwrap() < 0.);
+    }
+    query["point_mm"] = json!([4, 4, 4]);
+    query["offset"] = json!(23);
+    let vertex = c.ok("results", query.clone());
+    assert_eq!(vertex["total"], 24);
+    assert!(vertex["next_offset"].is_null());
+    query["offset"] = json!(25);
+    assert_eq!(c.error("results", query, "invalid_input")["total"], 24);
+}
+
+#[test]
+fn point_results_reject_invalid_filters_and_never_snap_outside_points() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let list = c.rpc("tools/list", json!({"_meta":meta()}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let results = tools.iter().find(|t| t["name"] == "results").unwrap();
+    for schema in ["inputSchema", "outputSchema"] {
+        let point = &results[schema]["properties"]["point_mm"];
+        assert_eq!(point["minItems"], 3);
+        assert_eq!(point["maxItems"], 3);
+        assert_eq!(point["items"]["type"], "number");
+    }
+    let job = axial(&mut c);
+    let query = json!({"job_id":job["job_id"],"table":"elements","point_mm":[-1e-12,0,0]});
+    let miss = c.ok("results", query.clone());
+    assert_eq!(miss["point_mm"], query["point_mm"]);
+    assert_eq!(miss["total"], 0);
+    assert_eq!(miss["rows"], json!([]));
+    assert!(miss["next_offset"].is_null());
+    for bad in [
+        json!({"table":"nodes"}),
+        json!({"table":"reactions"}),
+        json!({"table":"facets"}),
+        json!({"table":"warnings"}),
+        json!({"face":"x-"}),
+        json!({"ids":[0]}),
+        json!({"limit":129}),
+        json!({"point_mm":[0,0]}),
+        json!({"point_mm":[0,0,0,0]}),
+        json!({"point_mm":[0,"NaN",0]}),
+        json!({"point_mm":[0,null,0]}),
+        json!({"point_mm":[0,0,f64::MAX]}),
+        json!({"point_mm":[-1e250,0,0]}),
+    ] {
+        let mut args = query.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        c.error("results", args, "invalid_input");
+    }
+}
+
+#[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT"]
+fn point_results_only_find_solid_material_in_the_drilled_plate() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut c = Client::spawn(&[&examples]);
+    let run = c.ok(
+        "study_open",
+        json!({"study_path":"plate.json","solve":true}),
+    );
+    let job = finish(&mut c, run);
+    let mut at = |point: [f64; 3]| {
+        c.ok(
+            "results",
+            json!({"job_id":job["job_id"],"table":"elements","point_mm":point}),
+        )
+    };
+    for z in [0., 3., 6.] {
+        assert_eq!(at([20., 12., z])["total"], 0);
+    }
+    let metal = at([21.1, 17.2, 3.3]);
+    assert_eq!(metal["total"], 1);
+    assert!(metal["rows"][0]["von_mises_mpa"].as_f64().unwrap() > 0.);
+}
+
+#[test]
 #[ignore = "solves a million-node volume mesh and retains all element stresses"]
 fn million_node_solution_can_be_queried_at_both_ends_without_bulk_output() {
     let dir = tempdir().unwrap();
@@ -779,6 +929,21 @@ fn million_node_solution_can_be_queried_at_both_ends_without_bulk_output() {
     );
     assert_eq!(face["count"], 2 * 99 * 99);
     close(&face["max"]["value"], 10., 1e-5);
+    let start = Instant::now();
+    let center = c.ok(
+        "results",
+        json!({"job_id":id,"table":"elements","point_mm":[50,50,50]}),
+    );
+    eprintln!(
+        "5,821,794 tets, center point round trip {:?}",
+        start.elapsed()
+    );
+    assert_eq!(center["total"], 6);
+    assert!(center["next_offset"].is_null());
+    for row in center["rows"].as_array().unwrap() {
+        close(&row["point_displacement_mm"][0], 0.0025, 5e-9);
+        close(&row["stress_mpa"]["xx"], 10., 1e-5);
+    }
     for (table, total, page_size) in [("nodes", 1_000_000, 8), ("elements", 5_821_794, 6)] {
         let first = c.ok("results", json!({"job_id":id,"table":table}));
         assert_eq!(first["total"], total);

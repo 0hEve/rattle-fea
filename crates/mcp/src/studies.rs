@@ -261,7 +261,7 @@ impl Server {
                 self.jobs.start(snapshot, args)?.status(args, call, true)
             }
             "job" => self.jobs.get(args)?.status(args, call, false),
-            "results" => results::rows(self.jobs.get(args)?, args),
+            "results" => results::rows(self.jobs.get(args)?, args, call),
             "probe" => results::probe(self.jobs.get(args)?, args, call),
             "section" => section::inspect(self.jobs.get(args)?, args),
             "view" => return self.view(args, call),

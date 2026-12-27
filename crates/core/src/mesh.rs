@@ -2,6 +2,7 @@
 use crate::{cad, Cancel, Face, Geometry, Mesh, MeshSettings, MeshStats, MAX_NODES, V3};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
+use robust::{orient3d, Coord3D};
 use std::collections::HashSet;
 
 mod block;
@@ -219,6 +220,36 @@ pub(crate) fn tet_geometry([a, b, c, d]: [V3; 4]) -> (f64, [f64; 6]) {
     let ad = sub(d, a);
     let edges = [ab, ac, ad, sub(c, b), sub(d, b), sub(d, c)];
     (dot(ab, cross(ac, ad)), edges.map(|e| dot(e, e)))
+}
+
+/// Barycentric weights in vertex order for a point in a closed Tet4.
+/// Test each face independently so a shared face, edge or vertex belongs
+/// to every incident element, without a distance tolerance.
+#[inline]
+pub fn tet_point_weights(vertices: [V3; 4], point: V3) -> Option<[f64; 4]> {
+    for k in 0..3 {
+        if vertices.iter().all(|v| v[k] < point[k]) || vertices.iter().all(|v| v[k] > point[k]) {
+            return None;
+        }
+    }
+
+    // Replacing each vertex by the point gives four signed sub-volumes.
+    // Mixed signs put the point outside, regardless of the tet's winding.
+    let coord = |[x, y, z]: V3| Coord3D { x, y, z };
+    let [a, b, c, d] = vertices.map(coord);
+    let p = coord(point);
+    let parts = [
+        orient3d(p, b, c, d),
+        orient3d(a, p, c, d),
+        orient3d(a, b, p, d),
+        orient3d(a, b, c, p),
+    ];
+    if parts.iter().any(|&v| v < 0.) && parts.iter().any(|&v| v > 0.) {
+        return None;
+    }
+    let volumes = parts.map(f64::abs);
+    let total = volumes.iter().sum::<f64>();
+    (total.is_finite() && total > 0.).then(|| volumes.map(|v| v / total))
 }
 
 pub(crate) fn mean_ratio(det: f64, sum_edge2: f64) -> f64 {

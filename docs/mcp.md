@@ -495,6 +495,21 @@ restricts membership. IDs outside the selected table or face are rejected.
 | `facets` | Exterior triangle node IDs, face ID and owner element ID |
 | `warnings` | Job warnings, each capped at 4 KiB with a truncation flag |
 
+To sample inside the solid, pass `point_mm` in undeformed XYZ coordinates
+on the job's mesh. Use `table:"elements"` and omit `face` and `ids`. This
+point on the `axial_bar` job has about +0.00215 mm of X displacement.
+
+```json
+{"job_id":"JOB","table":"elements","point_mm":[43,2,1]}
+```
+
+The page echoes `point_mm`. Each containing tetrahedron keeps its original
+`centroid_mm` and fields, plus `barycentric_weights` in `node_ids` order and
+`point_displacement_mm`, the signed XYZ displacement interpolated from those
+four nodes. On a shared face, edge or vertex, read all owners in element ID
+order. Stress and strain can differ between them. A point outside the mesh
+or in a hole returns `total:0`. The query never snaps to nearby material.
+
 All pages return `total`, `offset`, `rows` and `next_offset`. Repeat the
 same query with `offset` set to `next_offset` until it is null. Solved element
 pages default to 6 rows, other pages to 8. The maximum is 128 rows.

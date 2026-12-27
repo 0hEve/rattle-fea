@@ -45,19 +45,25 @@ pub fn fields() -> Vec<&'static str> {
     FIELDS.iter().map(|(name, _)| *name).collect()
 }
 
-/// Only materialize the requested window. A byte-limited page can be shorter
-/// than limit; always advance by the actual number emitted.
-pub fn page(args: &Value, total: usize, mut row: impl FnMut(usize) -> Value) -> Result<Value> {
+fn window(args: &Value) -> std::ops::Range<usize> {
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     // Solved element rows contain two tensors and the three principal values.
     let default_limit = if args["table"] == "elements" { 6 } else { 8 };
     let limit = args["limit"].as_u64().unwrap_or(default_limit) as usize;
+    offset..offset.saturating_add(limit)
+}
+
+/// Only materialize the requested window. A byte-limited page can be shorter
+/// than limit; always advance by the actual number emitted.
+pub fn page(args: &Value, total: usize, mut row: impl FnMut(usize) -> Value) -> Result<Value> {
+    let range = window(args);
+    let offset = range.start;
     if offset > total {
         return Err(Failure::invalid("offset exceeds total").with("total", total));
     }
     let mut rows = Vec::new();
     let mut bytes = 0;
-    for i in offset..total.min(offset.saturating_add(limit)) {
+    for i in offset..total.min(range.end) {
         let item = row(i);
         bytes += item.to_string().len() + 1;
         if bytes > PAGE_BYTES {
@@ -217,12 +223,10 @@ pub fn mesh_row(snapshot: &Snapshot, table: &str, id: usize) -> Value {
     }
 }
 
-pub fn rows(job: &Job, args: &Value) -> Result<Value> {
+pub fn rows(job: &Job, args: &Value, call: &Call) -> Result<Value> {
     let solution = job.solution()?;
     let table = args["table"].as_str().unwrap();
-    let selection = Selection::new(&job.snapshot, &solution, table, args)?;
-    let mut data = page(args, selection.count, |i| {
-        let id = selection.id(i);
+    let solved_row = |id: usize| {
         if table == "warnings" {
             let warning = &solution.summary.warnings[id];
             return json!({"id":id,"message":short(warning,4096),"truncated":warning.len()>4096});
@@ -244,7 +248,51 @@ pub fn rows(job: &Job, args: &Value) -> Result<Value> {
             _ => (),
         }
         row
-    })?;
+    };
+    let mut data = if let Some(point) = args.get("point_mm") {
+        if table != "elements" || args.get("face").is_some() || args.get("ids").is_some() {
+            return Err(Failure::invalid(
+                "Use point_mm only with table elements and omit face and ids",
+            )
+            .with("field", "arguments.point_mm"));
+        }
+        let mesh = &job.snapshot.model.mesh;
+        let p: V3 = serde_json::from_value(point.clone())?;
+        // Count all owners in mesh order, retaining only this page's weights.
+        let range = window(args);
+        let mut owners = Vec::new();
+        let mut total = 0;
+        for (id, &tet) in mesh.tets.iter().enumerate() {
+            if id % 4096 == 0 {
+                call.check()?;
+            }
+            if let Some(weights) = core::mesh::tet_point_weights(mesh.vertices(tet), p) {
+                if range.contains(&total) {
+                    owners.push((id, weights));
+                }
+                total += 1;
+            }
+        }
+        let mut data = page(args, total, |i| {
+            let (id, weights) = owners[i - range.start];
+            let mut row = solved_row(id);
+            let displacement: V3 = std::array::from_fn(|k| {
+                mesh.tets[id]
+                    .into_iter()
+                    .zip(weights)
+                    .map(|(n, w)| solution.displacement[n as usize][k] * w)
+                    .sum()
+            });
+            row["barycentric_weights"] = json!(weights);
+            row["point_displacement_mm"] = json!(displacement);
+            row
+        })?;
+        data["point_mm"] = point.clone();
+        data
+    } else {
+        let selection = Selection::new(&job.snapshot, &solution, table, args)?;
+        page(args, selection.count, |i| solved_row(selection.id(i)))?
+    };
     job.identify(&mut data);
     data["table"] = json!(table);
     if let Some(face) = args.get("face") {
