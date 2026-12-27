@@ -109,3 +109,72 @@ The first row has no comparison. These changes measure sensitivity to spacing
 without establishing an error bound. Use the raw peak, its location and the
 number of restrained vertices to inspect local effects. A peak alone cannot
 establish design safety.
+
+## Repeated MCP load cases
+
+The [paired benchmark](../tools/validation/repeated_loads.py) uses the Python
+standard library and two release builds of the [stdio server](mcp.md).
+Each pair starts fresh processes, opens the same STEP study once per server
+and solves the original load. It then applies four different, non-collinear
+force vectors on the original loaded face. It alternates which server goes
+first at each revision and each pair. The solves run sequentially.
+
+Run from the repository root with [Gmsh](install-gmsh.md) installed. Use
+the same toolchain, Gmsh and thread count for both builds.
+
+```sh
+before=$(mktemp -d)
+git archive 0869f04 | tar -xf - -C "$before"
+cargo build --release --locked --manifest-path "$before/Cargo.toml" -p rattle-mcp
+cargo build --release --locked -p rattle-mcp
+for model in bracket plate large-plate; do
+    RAYON_NUM_THREADS=4 python3 tools/validation/repeated_loads.py \
+        --before "$before/target/release/rattle-mcp" --case "$model" --runs 10
+done
+cargo test --release --locked -p rattle-core --lib retained_step_fields -- --ignored --nocapture
+```
+
+The script checks the selected faces against known points on each part.
+It also checks the revision, applied load, true residual, force and moment
+balance. All summary fields except elapsed time must agree exactly for
+each load. It reports each sample and medians as JSON. Wall time covers the
+`study_edit` and `solve` round trips through completion. The first solve is
+timed separately after opening the mesh. Setup time ends at the first solver
+trace point. Trace queries and resident memory measurements are outside the
+timed calls. The Rust test checks every displacement, support reaction and
+element stress against independent fresh solves on the same mesh. It measures
+the full matrix size even for the case above the server's retention limit.
+
+These measurements compare `0869f04` with the same revision plus the
+changes for repeated loads. The machine was an 18-core Apple M5 Pro with 48 GiB,
+macOS 27.2.1, Rust 1.100.0, Python 3.9.6 and Gmsh 5.0.0. Each row shows
+medians in milliseconds for ten first solves and 40 edit-and-solve samples
+per build with four Rayon workers. Other work was running on the machine.
+
+| STEP case | Nodes | First solve, before → after | Edit + solve, before → after | Faster edits | Retained setup |
+|---|---:|---:|---:|---:|---:|
+| Bracket, 2.5 mm | 25,133 | 105.7 → 95.7 | 105.3 → 76.4 | 35/40 | 37.5 MiB |
+| Plate, 0.45 mm | 48,254 | 183.1 → 181.9 | 217.3 → 140.1 | 35/40 | 76.2 MiB |
+| Plate, 0.32 mm | 122,683 | 280.8 → 254.3 | 318.2 → 283.0 | 38/40 | 0 MiB |
+
+The 96 MiB cap admits both smaller setups and skips the 199.2 MiB matrix
+and factors on the finer plate. That plate still benefits from using the
+validated boundary once per revision. The cap counts vector capacities
+and the partition tree. The script also samples process resident memory with
+`ps` on macOS and Linux after five jobs, before closing each study. The
+median samples in table order were 104.3 → 88.0, 195.7 → 178.6 and
+514.2 → 525.2 MiB. These snapshots include meshes, results and memory the
+allocator may keep after freeing work buffers. They cannot establish peak
+memory or show how much storage belongs to the operator.
+
+To isolate the benefit of the operator itself, build a second copy of this
+revision with `MAX_OPERATOR_BYTES` in [jobs.rs](../crates/mcp/src/jobs.rs)
+set to zero. Use it as `--before` with `--runs 8` and the same four workers.
+With both builds using the faster boundary preparation, median edit + solve
+time fell from 57.7 to 43.9 ms for the bracket and from 80.1 to 50.6 ms for
+the 0.45 mm plate. All 32 paired edits per part were faster with retention.
+
+Repeating the comparison against `0869f04` with `RAYON_NUM_THREADS` unset
+and `--runs 8` gave 85.6 → 68.4 ms for the bracket (32/32 pairs faster)
+and 104.3 → 71.4 ms for the 0.45 mm plate (30/32 pairs faster). Machine
+load varied between runs. Compare times within each paired experiment.

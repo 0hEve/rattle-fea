@@ -1,7 +1,7 @@
 //! Validate a static study and integrate its loads on a linear tetrahedral mesh.
-use crate::{Boundary, Load, Material, Mesh, Study, MAX_NODES, V3};
+use crate::{Boundary, Load, Material, Mesh, Study, Sum, MAX_NODES, V3};
 use anyhow::{anyhow, ensure, Result};
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 #[path = "boundary/integration.rt"]
 pub(crate) mod integration;
@@ -60,8 +60,7 @@ struct Surface {
     lock: [bool; 3],
     total_n: V3,
     pressure_mpa: f64,
-    area_mm2: f64,
-    area_correction: f64,
+    area_mm2: Sum,
     triangles: usize,
 }
 
@@ -212,12 +211,7 @@ fn check_surface(mesh: &Mesh, surfaces: &mut [Surface]) -> Result<()> {
             dot(area, difference(mesh.nodes[*opposite as usize], p[0])) < 0.,
             "triangle {i} must have outward winding"
         );
-        // Match the compensated total used when the mesher describes a face.
-        // Many small triangles can otherwise perturb a balancing force.
-        let increment = magnitude - surface.area_correction;
-        let next = surface.area_mm2 + increment;
-        surface.area_correction = (next - surface.area_mm2) - increment;
-        surface.area_mm2 = next;
+        surface.area_mm2.add(magnitude);
         surface.triangles += 1;
     }
 
@@ -250,8 +244,8 @@ fn check_surface(mesh: &Mesh, surfaces: &mut [Surface]) -> Result<()> {
         );
         ensure!(
             s.triangles == face.triangles
-                && s.area_mm2.is_finite()
-                && (s.area_mm2 - face.area_mm2).abs() <= 1e-8 * s.area_mm2,
+                && s.area_mm2.value.is_finite()
+                && (s.area_mm2.value - face.area_mm2).abs() <= 1e-8 * s.area_mm2.value,
             "face {:?} does not match the current boundary triangles",
             face.id
         );
@@ -264,7 +258,7 @@ fn assemble_surface(mesh: &Mesh, surfaces: &[Surface], bc: &mut Boundary) {
     for facet in &mesh.facets {
         let s = &surfaces[facet.face as usize];
         let area = area_vector(facet.nodes.map(|n| mesh.nodes[n as usize]));
-        let fraction = area[0].hypot(area[1]).hypot(area[2]) / s.area_mm2;
+        let fraction = area[0].hypot(area[1]).hypot(area[2]) / s.area_mm2.value;
         let force = surface_force(area, fraction, s.total_n, s.pressure_mpa);
         for n in facet.nodes {
             lock_axes(&mut bc.fixed[n as usize], s.lock);
@@ -273,9 +267,45 @@ fn assemble_surface(mesh: &Mesh, surfaces: &[Surface], bc: &mut Boundary) {
     }
 }
 
+/// Boundary values pinned to the exact inputs that passed `prepare`.
+/// Only shared access is exposed, including through the Boundary view.
+pub struct PreparedBoundary {
+    pub(crate) mesh: Arc<Mesh>,
+    pub(crate) study: Arc<Study>,
+    boundary: Boundary,
+}
+
+impl Deref for PreparedBoundary {
+    type Target = Boundary;
+
+    fn deref(&self) -> &Boundary {
+        &self.boundary
+    }
+}
+
+impl PreparedBoundary {
+    /// As with `solve`, use the mesh built for this study's geometry and settings.
+    /// An earlier validated revision can certify unchanged geometry and supports.
+    pub fn new(mesh: Arc<Mesh>, study: Arc<Study>, previous: Option<&Self>) -> Result<Self> {
+        let same_supports = previous.is_some_and(|old| {
+            Arc::ptr_eq(&mesh, &old.mesh) && study.constraints == old.study.constraints
+        });
+        let boundary = prepare_inner(&mesh, &study, same_supports)?;
+        Ok(Self {
+            mesh,
+            study,
+            boundary,
+        })
+    }
+}
+
 /// Keep the full applied vector, including forces at supports, for reaction
 /// recovery. Only the solver's right-hand side should zero the locked entries.
 pub fn prepare(mesh: &Mesh, study: &Study) -> Result<Boundary> {
+    prepare_inner(mesh, study, false)
+}
+
+fn prepare_inner(mesh: &Mesh, study: &Study, same_supports: bool) -> Result<Boundary> {
     validate_material(&study.material)?;
     ensure!(
         (1e-14..=1e-2).contains(&study.solver.relative_tolerance),
@@ -305,10 +335,27 @@ pub fn prepare(mesh: &Mesh, study: &Study) -> Result<Boundary> {
         forces: vec![[0.; 3]; mesh.nodes.len()],
         warnings: vec![],
     };
-    let components = assemble_volume(mesh, study.material.density_kg_m3, gravity, &mut bc.forces)?;
-    check_surface(mesh, &mut surfaces)?;
+    let components = if same_supports && gravity == [0.; 3] {
+        // The immutable mesh and these exact supports already passed the
+        // topology, winding and rigid mode checks. Sum the actual triangles
+        // in the original order, even if a face descriptor differs by roundoff.
+        for facet in &mesh.facets {
+            let area = area_vector(facet.nodes.map(|n| mesh.nodes[n as usize]));
+            surfaces[facet.face as usize]
+                .area_mm2
+                .add(area[0].hypot(area[1]).hypot(area[2]));
+        }
+        None
+    } else {
+        let components =
+            assemble_volume(mesh, study.material.density_kg_m3, gravity, &mut bc.forces)?;
+        check_surface(mesh, &mut surfaces)?;
+        Some(components)
+    };
     assemble_surface(mesh, &surfaces, &mut bc);
-    components.check(&mesh.nodes, &bc.fixed)?;
+    if let Some(components) = components {
+        components.check(&mesh.nodes, &bc.fixed)?;
+    }
     check_forces(&mut bc)?;
     if surfaces
         .iter()

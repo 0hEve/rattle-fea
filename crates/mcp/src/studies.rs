@@ -8,7 +8,9 @@ use std::{
     },
 };
 
-use rattle_core::{self as core, Boundary, Geometry, Load, Mesh, MeshStats, Study, V3};
+use rattle_core::{
+    self as core, boundary::PreparedBoundary, Geometry, Load, Mesh, MeshStats, Study, V3,
+};
 use serde_json::{json, Value};
 
 use crate::{
@@ -19,13 +21,15 @@ use crate::{
     results, schema, short, view, Failure, Result,
 };
 
+#[cfg(test)]
+mod retained;
 mod section;
 
 const MAX_STUDIES: usize = 16;
 const MAX_OPEN_NODES: usize = 2 * core::MAX_NODES;
 
 pub struct Model {
-    pub mesh: Mesh,
+    pub mesh: Arc<Mesh>,
     pub stats: MeshStats,
     pub points: Vec<u32>,
 }
@@ -62,7 +66,7 @@ impl Model {
             points[facet.face as usize] = facet.nodes[0];
         }
         Ok(Self {
-            mesh,
+            mesh: Arc::new(mesh),
             stats,
             points,
         })
@@ -73,9 +77,9 @@ impl Model {
 pub struct Snapshot {
     pub id: String,
     pub revision: u64,
-    pub study: Study,
+    pub study: Arc<Study>,
     pub model: Arc<Model>,
-    pub boundary: Option<Boundary>,
+    pub boundary: Option<Arc<PreparedBoundary>>,
     resultant: Option<V3>,
 }
 
@@ -85,6 +89,7 @@ impl Snapshot {
         revision: u64,
         mut study: Study,
         model: Arc<Model>,
+        previous: Option<&PreparedBoundary>,
         args: &Value,
     ) -> Result<Self> {
         faces::check(&model.mesh, args)?;
@@ -98,17 +103,19 @@ impl Snapshot {
                 "Retry with constraints, loads and mesh.face_sizes set to [] and omit solve, wait_ms and request_key. Inspect faces, then use study_edit to reselect.",
             )
         })?;
+        let study = Arc::new(study);
         let boundary = if study.constraints.is_empty() && study.loads.is_empty() {
             None // Geometry discovery before the user has selected any faces.
         } else {
-            let prepared = core::prepare(&model.mesh, &study).map_err(|error| {
-                Failure::new(
-                    "invalid_setup",
-                    format!("{error:#}"),
-                    "Inspect faces on this revision and supply constraints and loads together.",
-                )
-            })?;
-            Some(prepared)
+            let prepared = PreparedBoundary::new(model.mesh.clone(), study.clone(), previous)
+                .map_err(|error| {
+                    Failure::new(
+                        "invalid_setup",
+                        format!("{error:#}"),
+                        "Inspect faces on this revision and supply constraints and loads together.",
+                    )
+                })?;
+            Some(Arc::new(prepared))
         };
         let resultant = boundary.as_ref().map(|b| {
             b.forces
@@ -369,7 +376,7 @@ impl Server {
         let model = Arc::new(Model::build(&study, source.as_ref(), call)?);
         pending.resolve(&model.mesh, &mut study)?;
         let id = handle("study");
-        let current = Arc::new(Snapshot::prepare(id.clone(), 1, study, model, args)?);
+        let current = Arc::new(Snapshot::prepare(id.clone(), 1, study, model, None, args)?);
         self.capacity(&current)?;
         call.check()?;
         let job = if solve {
@@ -391,14 +398,14 @@ impl Server {
     fn edit(&mut self, args: &Value, call: &Call) -> Result<Value> {
         let project = self.project(args)?;
         let old = &project.current;
-        let (mut study, pending) = patch(old.study.clone(), args)?;
+        let (mut study, pending) = patch((*old.study).clone(), args)?;
         let model = if study.mesh == old.study.mesh {
             old.model.clone()
         } else {
             Arc::new(Model::build(&study, project.source.as_ref(), call)?)
         };
         pending.resolve(&model.mesh, &mut study)?;
-        let changed = study != old.study;
+        let changed = study != *old.study;
         let dry_run = args["dry_run"] == true;
         if !changed {
             faces::check(&old.model.mesh, args)?;
@@ -408,13 +415,22 @@ impl Server {
             return Ok(data);
         }
         let revision = old.revision + u64::from(!dry_run);
-        let next = Snapshot::prepare(old.id.clone(), revision, study, model, args)?;
+        let next = Snapshot::prepare(
+            old.id.clone(),
+            revision,
+            study,
+            model,
+            old.boundary.as_deref(),
+            args,
+        )?;
         self.capacity(&next)?;
         let mut result = next.preview(args);
         result["dry_run"] = json!(dry_run);
         result["changed"] = json!(changed);
         call.check()?;
         if !dry_run {
+            self.jobs
+                .invalidate_operator(&next.id, next.boundary.as_deref());
             let project = self.projects.get_mut(&next.id).unwrap();
             project.current = Arc::new(next);
         }
@@ -441,7 +457,7 @@ impl Server {
             files::extension(&path, &["json"]).map_err(Failure::file)?;
             let project = self.project(args)?;
             project.current.identify(&mut output);
-            let mut study = project.current.study.clone();
+            let mut study = (*project.current.study).clone();
             if let Some(source) = &project.source {
                 source
                     .check_unchanged(&self.workspace)

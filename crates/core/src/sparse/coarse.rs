@@ -164,6 +164,10 @@ impl Grid {
 }
 
 impl Coarse {
+    pub(super) fn heap_bytes(&self) -> usize {
+        super::bytes(&self.grid.points) + super::bytes(&self.factor)
+    }
+
     pub fn new(
         mesh: &Mesh,
         rows: &[Rows],

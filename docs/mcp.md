@@ -389,6 +389,32 @@ job ID. New edits leave retained older results tied to their original revision.
   keys are retained until `study_close` or exit. Closing a study requires
   `study_id` and `expected_revision`, and all its jobs must have stopped.
 
+### Changing loads on one mesh
+
+Keep the study open, change `loads` with `study_edit`, then solve the returned
+revision with a fresh request key. For each new load case the core checks
+the material, solver options, face selections and forces. With the same
+immutable mesh, identical support assignments and zero net gravity, the core
+can reuse the earlier topology and rigid-motion checks. It integrates the new
+surface loads in the original order. The worker uses the validated boundary
+from that revision. Its `summary.solve_seconds` excludes the time spent in
+`study_open` or `study_edit`.
+
+The server can keep **one** sparse stiffness matrix and its preconditioners
+across jobs. Reuse requires the same mesh allocation, identical locks on all
+three axes at every node and bit-identical Young's modulus and Poisson's ratio.
+Each changed revision starts from zero displacement and recomputes convergence,
+reactions, stress and warnings with its own inputs. Previous results and retries
+stay pinned to their jobs.
+
+The [96 MiB storage limit](performance.md#repeated-mcp-load-cases) covers the
+matrix and factors, including spare vector capacity. The worker releases
+larger operators and all block-grid operators before recovering stress.
+Starting a new solve for another study replaces the slot. Closing the owner,
+remeshing, changing locks or elastic constants, or clearing the setup discards
+it. Failed and cancelled solves leave it empty. A dry run, rejected edit
+or cancelled remesh leaves the committed revision and its setup intact.
+
 ### Plot solver convergence
 
 Call `job` with `trace:true` during a solve or after it finishes. For example,
