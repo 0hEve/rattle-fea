@@ -1,0 +1,273 @@
+//! Standalone Rattle entry point. Run without arguments for the axial bar,
+//! or pass --stdin to solve a prepared mesh. See --help for the record format.
+mod kernel;
+mod pcg;
+mod serial;
+
+use std::io::{BufRead, BufReader, BufWriter, Write};
+
+fn bar() -> Result<(), &'static str> {
+    let length = 100.0;
+    let width = 10.0;
+    let area = width * width;
+    let young = 200000.0;
+    let load = 1000.0;
+    let nodes = [
+        [0.0, 0.0, 0.0],
+        [length, 0.0, 0.0],
+        [0.0, width, 0.0],
+        [length, width, 0.0],
+        [0.0, 0.0, width],
+        [length, 0.0, width],
+        [0.0, width, width],
+        [length, width, width],
+    ];
+    let tets = [
+        [0, 1, 3, 7],
+        [0, 3, 2, 7],
+        [0, 2, 6, 7],
+        [0, 6, 4, 7],
+        [0, 4, 5, 7],
+        [0, 5, 1, 7],
+    ];
+    let mut fixed = [[false; 3]; 8];
+    let mut forces = [[0.0; 3]; 8];
+    for i in 0..8 {
+        fixed[i] = [nodes[i][0] == 0.0; 3];
+    }
+    // Constant traction on two equal end triangles. Each triangle passes
+    // one third of its force to each vertex, including the shared diagonal.
+    for face in [[1, 3, 7], [1, 7, 5]] {
+        for node in face {
+            forces[node][0] += load / 6.0;
+        }
+    }
+    let problem = serial::Problem {
+        nodes: &nodes,
+        tets: &tets,
+        fixed: &fixed,
+        forces: &forces,
+        young_mpa: young,
+        poisson: 0.0,
+    };
+    let mut u = [[0.0; 3]; 8];
+    let mut reactions = [[0.0; 3]; 8];
+    let mut stresses = [[0.0; 6]; 6];
+    let (iteration, relative, status) =
+        problem.solve(&mut u, &mut reactions, &mut stresses, 1e-11, 100)?;
+    if status != 0 || relative > 1e-11 {
+        return Err("bar did not converge");
+    }
+
+    let expected_stress = load / area;
+    let expected_tip = load * length / (young * area);
+    let mut reaction = [0.0; 3];
+    let mut tip = 0.0;
+    for i in 0..8 {
+        let expected = [expected_tip * nodes[i][0] / length, 0.0, 0.0];
+        for k in 0..3 {
+            if (u[i][k] - expected[k]).abs() > 1e-8 * expected_tip {
+                return Err("bar displacement check failed");
+            }
+            reaction[k] += reactions[i][k];
+        }
+        if nodes[i][0] == length {
+            tip += u[i][0] / 4.0;
+        }
+    }
+    let mut peak: f64 = 0.0;
+    for s in stresses {
+        let expected = [expected_stress, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for k in 0..6 {
+            if (s[k] - expected[k]).abs() > 1e-8 * expected_stress {
+                return Err("bar stress check failed");
+            }
+        }
+        peak = peak.max(kernel::von_mises(s));
+    }
+    let energy = 0.5 * pcg::dot(&forces, &u);
+    if (reaction[0] + load).abs() > 1e-8 * load
+        || reaction[1].abs() > 1e-8 * load
+        || reaction[2].abs() > 1e-8 * load
+        || (peak - expected_stress).abs() > 1e-8 * expected_stress
+        || (energy - 0.5 * load * expected_tip).abs() > 1e-8 * load * expected_tip
+    {
+        return Err("bar reaction, equivalent stress or work check failed");
+    }
+    println!(
+        "Axial bar: {} nodes, {} Tet4 elements",
+        nodes.len(),
+        tets.len()
+    );
+    println!("iterations={} relative_residual={}", iteration, relative);
+    println!("mean_tip_ux_mm={} reaction_x_n={}", tip, reaction[0]);
+    println!("sigma_xx_mpa={} max_von_mises_mpa={}", stresses[0][0], peak);
+    println!("strain_energy_n_mm={}", energy);
+    Ok(())
+}
+
+fn record(input: &mut impl BufRead, line: &mut String) -> Result<(), &'static str> {
+    line.clear();
+    if input.read_line(line).map_err(|_| "cannot read stdin")? == 0 {
+        return Err("unexpected end of mesh input");
+    }
+    Ok(())
+}
+
+fn integer(token: Option<&str>) -> Result<usize, &'static str> {
+    token
+        .ok_or("missing integer")?
+        .parse()
+        .map_err(|_| "invalid unsigned integer")
+}
+
+fn real(token: Option<&str>) -> Result<f64, &'static str> {
+    let value: f64 = token
+        .ok_or("missing number")?
+        .parse()
+        .map_err(|_| "invalid number")?;
+    if !value.is_finite() {
+        return Err("nonfinite number");
+    }
+    Ok(value)
+}
+
+fn solve_input() -> Result<(), &'static str> {
+    let mut input = BufReader::new(std::io::stdin());
+    let mut line = String::new();
+    record(&mut input, &mut line)?;
+    let mut header = line.split_whitespace();
+    let n = integer(header.next())?;
+    let m = integer(header.next())?;
+    let young_mpa = real(header.next())?;
+    let poisson = real(header.next())?;
+    let rtol = real(header.next())?;
+    let limit = integer(header.next())?;
+    if header.next().is_some() || n < 4 || n > 1_000_000 || m == 0 {
+        return Err("expected 4..1000000 nodes, positive Tet4 count and six header fields");
+    }
+    let mut nodes = vec![[0.0; 3]; n];
+    let mut fixed = vec![[false; 3]; n];
+    let mut forces = vec![[0.0; 3]; n];
+    for i in 0..n {
+        record(&mut input, &mut line)?;
+        let mut words = line.split_whitespace();
+        for k in 0..3 {
+            nodes[i][k] = real(words.next())?;
+        }
+        for k in 0..3 {
+            fixed[i][k] = match words.next() {
+                Some("0") => false,
+                Some("1") => true,
+                _ => return Err("expected a 0 or 1 displacement lock"),
+            };
+        }
+        for k in 0..3 {
+            forces[i][k] = real(words.next())?;
+        }
+        if words.next().is_some() {
+            return Err("unexpected extra node fields");
+        }
+    }
+    let mut tets = Vec::new();
+    for _ in 0..m {
+        record(&mut input, &mut line)?;
+        let mut words = line.split_whitespace();
+        let mut tet = [0; 4];
+        for k in 0..4 {
+            let i = integer(words.next())?;
+            if i >= n {
+                return Err("invalid zero-based node index");
+            }
+            tet[k] = i as u32;
+        }
+        if words.next().is_some() {
+            return Err("unexpected extra tetrahedron fields");
+        }
+        tets.push(tet);
+    }
+    for trailing in input.lines() {
+        if !trailing.map_err(|_| "cannot read stdin")?.trim().is_empty() {
+            return Err("unexpected records after tetrahedra");
+        }
+    }
+
+    let problem = serial::Problem {
+        nodes: &nodes,
+        tets: &tets,
+        fixed: &fixed,
+        forces: &forces,
+        young_mpa,
+        poisson,
+    };
+    let mut u = vec![[0.0; 3]; n];
+    let mut reactions = vec![[0.0; 3]; n];
+    let mut stresses = vec![[0.0; 6]; m];
+    let (iteration, relative, status) =
+        problem.solve(&mut u, &mut reactions, &mut stresses, rtol, limit)?;
+    if status != 0 {
+        eprintln!(
+            "status={} iterations={} relative_residual={}",
+            status, iteration, relative
+        );
+        return Err("solver failed (1 iteration limit, 2 breakdown, 3 cancelled)");
+    }
+    let mut out = BufWriter::new(std::io::stdout());
+    writeln!(out, "solution {} {}", iteration, relative).map_err(|_| "cannot write result")?;
+    for i in 0..n {
+        let x = u[i];
+        let r = reactions[i];
+        writeln!(
+            out,
+            "node {} {} {} {} {} {} {}",
+            i, x[0], x[1], x[2], r[0], r[1], r[2]
+        )
+        .map_err(|_| "cannot write node result")?;
+    }
+    for e in 0..m {
+        let s = stresses[e];
+        writeln!(
+            out,
+            "tet {} {} {} {} {} {} {} {}",
+            e,
+            s[0],
+            s[1],
+            s[2],
+            s[3],
+            s[4],
+            s[5],
+            kernel::von_mises(s)
+        )
+        .map_err(|_| "cannot write element result")?;
+    }
+    out.flush().map_err(|_| "cannot flush results")
+}
+
+fn main() -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    let result = if args.len() == 1 {
+        bar()
+    } else if args.len() == 2 && args[1] == "--stdin" {
+        solve_input()
+    } else if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
+        println!("No arguments: run the axial bar check. --stdin: solve one prepared Tet4 solid.");
+        println!("Whitespace-separated fields, one record per line, zero-based indices, EOF after last tet.");
+        println!("Header: node_count tet_count E_MPa nu relative_tolerance max_iterations");
+        println!("Each node: x_mm y_mm z_mm lock_x lock_y lock_z fx_N fy_N fz_N (1 fixed, 0 free)");
+        println!("Each tet: i j k l (positive signed volume). Apply a nonzero force on a free direction.");
+        println!("Output in mm, N and MPa");
+        println!("solution iterations relative_residual");
+        println!("node index ux uy uz rx ry rz");
+        println!("tet index xx yy zz xy yz zx von_mises");
+        Ok(())
+    } else {
+        Err("expected no arguments, --stdin or --help")
+    };
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("error: {}", message);
+            1
+        }
+    }
+}
