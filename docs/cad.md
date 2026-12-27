@@ -57,6 +57,7 @@ directory. Use an absolute path when the desktop or MCP server runs elsewhere.
 | --- | --- |
 | `size_mm` | Positive target spacing, 4 mm by default. Reduce it to refine the model. |
 | `min_size_mm` | Optional lower bound on target spacing, positive and at most `size_mm`. Useful when small features cause excessive refinement. |
+| `face_sizes` | Optional [local spacing and recovery distance](local-sizing.md) on up to 32 distinct CAD faces. |
 | `curvature_samples` | Target elements per full turn, 20 by default. Zero disables curvature sizing. |
 | `feature_angle_deg` | STL crease threshold in (0, 180], default 40°. Reduce it to separate more patches. |
 | `optimize` | Request tetrahedral quality optimization, enabled by default. |

@@ -185,6 +185,22 @@ fn unknown_faces_and_excessive_local_requests_fail_cleanly() {
         rejected(&study, expected);
     }
     study.mesh.face_sizes = vec![setting("step:7", 0.5, 4.)];
-    study.mesh.max_nodes = 1500;
-    rejected(&study, "max_nodes=1500");
+    for limit in [1500, 2000] {
+        study.mesh.max_nodes = limit;
+        rejected(&study, &format!("max_nodes={limit}"));
+    }
+
+    // Classification replaces the original skin. The first patch has tag 2,
+    // so testing a tag against the number of faces would accept the wrong ID.
+    let Geometry::Step { path } = study.geometry else {
+        unreachable!()
+    };
+    study.geometry = Geometry::Stl {
+        path: path.with_extension("stl"),
+        scale_to_mm: 1.,
+    };
+    study.mesh.face_sizes[0].face = "stl:1".into();
+    rejected(&study, "Unknown face stl:1");
+    study.mesh.face_sizes[0] = setting("stl:8", 1e-8, 4.);
+    rejected(&study, "face_sizes too fine");
 }
