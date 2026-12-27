@@ -1,5 +1,5 @@
 use super::*;
-use rattle_core::{Face, Mesh, MAX_NODES, V3};
+use rattle_core::{Face, FaceSize, Mesh, MAX_FACE_SIZES, MAX_NODES, V3};
 use std::path::Path;
 
 fn display_path<'a>(path: &'a Path, study: Option<&Path>) -> &'a Path {
@@ -201,6 +201,9 @@ impl Desktop {
                 .range(1..=MAX_NODES)
                 .speed(100.0),
         );
+        if !matches!(self.geometry, Geometry::Block { .. }) && !self.face_ids_changed() {
+            ui.add_enabled_ui(self.doc.job.is_none(), |ui| self.face_sizing(ui));
+        }
         self.mesh_actions(ui);
         if let Some(m) = &self.doc.meshed {
             section(ui, "Current mesh");
@@ -214,7 +217,90 @@ impl Desktop {
         }
     }
 
+    fn face_sizing(&mut self, ui: &mut Ui) {
+        section(ui, "Local face sizing");
+        let current = self.doc.selected.as_deref().unwrap_or_default();
+        let mut selected = self
+            .doc
+            .mesh()
+            .and_then(|mesh| face_list(ui, mesh, current, &mut self.filter));
+        // Keep saved sizes accessible even if a stale face ID prevented meshing.
+        if !self.settings.face_sizes.is_empty() {
+            ScrollArea::vertical()
+                .id_salt("sized faces")
+                .max_height(90.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for local in &self.settings.face_sizes {
+                            let label = format!("{} · {} mm", local.face, number(local.size_mm));
+                            if ui.selectable_label(local.face == current, label).clicked() {
+                                selected = Some(local.face.clone());
+                            }
+                        }
+                    });
+                });
+        }
+        if let Some(id) = selected {
+            self.select_face(id);
+        }
+        let Some(face) = self.doc.selected.as_deref() else {
+            ui.weak(if self.doc.mesh().is_some() {
+                "Pick a surface in the viewport or choose a face above."
+            } else if !self.settings.face_sizes.is_empty() {
+                "Choose a saved size to edit or remove it."
+            } else {
+                "Build a mesh to choose a face."
+            });
+            return;
+        };
+        let s = &mut self.settings;
+        if let Some(i) = s.face_sizes.iter().position(|local| local.face == face) {
+            let local = &mut s.face_sizes[i];
+            ui.push_id(face, |ui| {
+                let length = |v| {
+                    value_field(v)
+                        .speed(0.01)
+                        .max_decimals(12)
+                        .range(1e-9..=1e9)
+                };
+                input(ui, "Face size · mm", length(&mut local.size_mm));
+                input(ui, "Distance · mm", length(&mut local.distance_mm));
+            });
+            if local.size_mm >= s.size_mm || local.size_mm < s.min_size_mm.unwrap_or(0.0) {
+                ui.colored_label(
+                    AMBER,
+                    "Use a face size below the target and at or above the minimum.",
+                );
+            }
+            ui.weak("Spacing returns to the global target at this distance. Overlaps use the smallest size.");
+            if ui.button("Remove sizing").clicked() {
+                s.face_sizes.remove(i);
+            }
+        } else if self.doc.face_index().is_some() {
+            let min = s.min_size_mm.unwrap_or(0.0).max(1e-9);
+            if s.face_sizes.len() >= MAX_FACE_SIZES {
+                ui.weak(format!(
+                    "Up to {MAX_FACE_SIZES} faces can have local sizing."
+                ));
+            } else if min >= s.size_mm || min > 1e9 {
+                ui.colored_label(AMBER, "Leave room between the minimum and target sizes.");
+            } else if ui.button(format!("Add sizing for {face}")).clicked() {
+                s.face_sizes.push(FaceSize {
+                    face: face.to_owned(),
+                    size_mm: (s.size_mm * 0.25).clamp(min, 1e9),
+                    distance_mm: (s.size_mm * 2.0).clamp(1e-9, 1e9),
+                });
+            }
+        }
+    }
+
     fn mesh_actions(&mut self, ui: &mut Ui) {
+        if self.face_ids_changed() && !self.settings.face_sizes.is_empty() {
+            ui.colored_label(
+                AMBER,
+                "Remeshing will clear local face sizes because face IDs may change.",
+            );
+        }
         let label = if self.has_draft() {
             "Apply and mesh"
         } else if self.doc.mesh().is_some() {

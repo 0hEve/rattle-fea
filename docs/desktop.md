@@ -51,6 +51,26 @@ The model uses mm, N and MPa. Vectors are in X, Y, Z order. Node and
 element IDs start at zero. Store the complete face ID in a study, for example
 `x-` or `step:6`. A face ID is separate from its position in the face list.
 
+### Refine a STEP or STL face
+
+In **Mesh → Local face sizing**, click a surface in the viewport or choose
+its ID, then select **Add sizing** for that face. Set **Face size** below the
+global target and at or above the optional minimum. **Distance** controls
+how far from the face the mesh returns to the global target. Enter both
+values in mm. You can refine up to 32 faces. Overlapping regions use the
+smallest target.
+
+Local sizing disables Gmsh’s automatic propagation of mesh sizes from the
+boundary into the interior. Unselected areas can become coarser. Turn on
+mesh edges to inspect the whole part after remeshing.
+
+Select a listed face to edit its values or **Remove sizing**. Use **Apply and
+mesh** to commit or **Revert** to discard the draft. Changing the geometry
+or STL feature angle clears local sizes on a successful remesh. If the source
+file changes externally, recheck face IDs before reusing a saved study.
+You can remove a stale size from the list even when the mesh fails to load.
+Remesh before choosing a replacement face.
+
 ## Inspect the solution
 
 Drag to orbit. Shift-drag or use the middle or secondary button to pan.
