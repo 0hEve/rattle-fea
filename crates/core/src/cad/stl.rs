@@ -7,6 +7,10 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 
+mod intersections;
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 struct Skin {
     nodes: Vec<V3>,
@@ -23,8 +27,15 @@ impl Skin {
             i < i32::MAX as usize && self.nodes.len() < i32::MAX as usize - 3,
             "STL exceeds Gmsh MSH 2.2 limits"
         );
-        let points = triangle.map(|p| p.map(|x| x * scale));
-        let [a, b, c] = points;
+        // With magnitudes within 2^±250, a coordinate's lowest bit is at
+        // least 2^-302. Even cubic orientation terms fit in normal f64s.
+        let safe = |x: f64| (1e-75..=1e75).contains(&x.abs());
+        ensure!(
+            triangle.iter().flatten().all(|&x| x == 0. || (safe(x) && safe(x * scale))),
+            "STL triangle {i} has non-finite or out-of-range coordinates. Check the units and origin. Nonzero magnitudes must be within 1e-75 to 1e75 before and after scaling"
+        );
+        let scaled = |p: V3| p.map(|x| x * scale);
+        let [a, b, c] = triangle.map(scaled);
         let normal = cross(sub(b, a), sub(c, a));
         let area = normal[0].hypot(normal[1]).hypot(normal[2]) / 2.;
         ensure!(
@@ -33,9 +44,11 @@ impl Skin {
         );
         self.area += area;
         // Use a nearby origin to avoid large cancellation on translated parts.
-        let origin = self.nodes.first().copied().unwrap_or(a);
+        let origin = self.nodes.first().copied().map_or(a, scaled);
         self.volume += dot(sub(a, origin), normal) / 6.;
-        let ids = points.map(|p| {
+        // Weld in source units. Multiplication can round distinct vertices
+        // to the same point or turn an exact contact into a tiny gap.
+        let ids = triangle.map(|p| {
             let key = p.map(|x| if x == 0. { 0 } else { x.to_bits() });
             *self.vertices.entry(key).or_insert_with(|| {
                 self.nodes.push(p);
@@ -46,9 +59,9 @@ impl Skin {
         Ok(())
     }
 
-    fn write(self, out: File) -> Result<(f64, f64)> {
+    fn write(self, out: File, scale: f64) -> Result<(f64, f64)> {
         let Skin {
-            nodes,
+            mut nodes,
             triangles,
             vertices,
             volume,
@@ -56,6 +69,16 @@ impl Skin {
         } = self;
         drop(vertices);
         check_shell(&triangles)?;
+        intersections::check_vertex_rings(&nodes, &triangles)?;
+        intersections::check(&nodes, &triangles)?;
+        if scale != 1. {
+            for p in &mut nodes {
+                *p = p.map(|x| x * scale);
+            }
+            intersections::check(&nodes, &triangles).map_err(|e| {
+                anyhow::anyhow!("{e}. Scaling rounded the coordinates. Export the STL in mm")
+            })?;
+        }
         ensure!(
             volume.is_finite() && volume != 0. && area.is_finite(),
             "STL does not enclose a finite, nonzero volume"
@@ -217,9 +240,9 @@ pub(super) fn convert(file: File, scale: f64, output: File) -> Result<(f64, f64)
         input.read_exact(&mut header)?;
         let count = u32::from_le_bytes(header[80..].try_into().unwrap());
         if size == 84 + 50 * u64::from(count) {
-            return binary(input, count, scale)?.write(output);
+            return binary(input, count, scale)?.write(output, scale);
         }
         input.rewind()?;
     }
-    ascii(input, scale)?.write(output)
+    ascii(input, scale)?.write(output, scale)
 }

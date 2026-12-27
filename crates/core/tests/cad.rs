@@ -391,7 +391,6 @@ fn closed_curved_stl_can_be_split_into_meshable_patches() {
 }
 
 #[test]
-#[ignore = "requires native Gmsh with OpenCASCADE and HXT"]
 fn rejects_intersecting_stl_despite_paired_edges() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("intersecting.stl");
@@ -403,6 +402,6 @@ fn rejects_intersecting_stl_despite_paired_edges() {
             scale_to_mm: 1.,
         },
         &MeshSettings::default(),
-        "Gmsh STL import failed",
+        "STL self-intersection at triangles",
     );
 }
