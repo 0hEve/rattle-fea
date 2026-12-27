@@ -80,6 +80,11 @@ signed displacement components, or XX, YY, ZZ, XY, YZ and ZX stresses.
 The display switches toggle mesh edges, the undeformed outline and load and
 support markers.
 
+To see stress inside the part, choose **Section inspector** in the orientation
+menu next to **Fit**. Select an axis and enter a position in mm. The
+[section guide](sections.md) explains how the cut handles holes and
+intersects each tetrahedron.
+
 **Auto** scales peak motion to 6% of the longest axis-aligned span. Enter
 `1` for true deformation or `0` for the undeformed mesh. The visual scale
 does not change numerical values or exports. A surface click reports the
