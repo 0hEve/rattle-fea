@@ -1,4 +1,30 @@
-# Rattle FEA development
+# Working with Rattle FEA
+
+## Run a study
+
+Prefer the local `rattle-fea` MCP server when available. Start with
+`study_open` and `{"preset":"axial_bar","solve":true,"request_key":"bar-1"}`.
+Expect 0.005 mm extension, 10 MPa axial stress and a −1000 N X reaction.
+For a saved study, pass `study_path` instead of `preset`. Paths are relative
+to the configured study directory. Load JSON and CAD only from authorized roots.
+
+1. For a new part, open `geometry` with its units and mesh settings. Inspect
+   the bounds, volume, material and warnings. Resolve supports and loads with
+   `faces` using geometry and `expect_count`. Recheck every selection after remeshing.
+2. Send constraints and loads together in `study_edit` with `expected_revision`.
+   Check the resultant before `solve`. Specify the total force **per face**.
+3. If running, call `job` with `wait_ms`. Check convergence, force balance and
+   warnings. Use `probe` for face extrema and `results` with IDs for individual
+   records. Report raw element peaks with units, coordinates and mesh size.
+   Check mesh refinement separately before drawing engineering conclusions.
+4. Use `write` to save a study for the desktop or export VTU/CSV. Prefer new
+   paths under `Studies/`. Close finished studies. Handles expire on server exit.
+
+See [MCP tools](docs/mcp.md), the [STEP workflow](examples/mcp/plate.py) and
+the [CLI](docs/cli.md). If MCP is unavailable, the CLI supports the same
+study JSON with `inspect`, `validate` and `solve`.
+
+## Develop the application
 
 Use small, tested changes. Keep user geometry, local paths and generated artifacts out of Git.
 All geometry uses mm, loads use N, and stress and pressure use MPa. A positive pressure acts inward.

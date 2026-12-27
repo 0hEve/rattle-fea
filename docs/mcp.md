@@ -40,6 +40,15 @@ uv run examples/mcp/axial.py target/release/rattle-mcp --mode legacy
 uv run examples/mcp/axial.py target/release/rattle-mcp --mode 2026-07-28
 ```
 
+For a complete geometry-driven example, the [drilled plate](../examples/mcp/plate.py)
+opens STEP, finds both end faces by plane, area and normal, checks the load,
+solves and probes the support and the most highly stressed element. It uses
+the [local Gmsh installation](install-gmsh.md). It writes no files.
+
+```sh
+uv run examples/mcp/plate.py target/release/rattle-mcp
+```
+
 ## Solve in one call
 
 Call `study_open` with these arguments.
