@@ -124,7 +124,7 @@ fn output(name: &str, required: &[&str]) -> Value {
             "mean_displacement_mm",
             "mean_von_mises_mpa",
         ]),
-        "results" => keys.extend(["study_id", "table", "face"]),
+        "results" => keys.extend(["study_id", "table", "face", "point_mm"]),
         "view" => keys.extend([
             "job_id",
             "face",
@@ -147,7 +147,7 @@ fn output(name: &str, required: &[&str]) -> Value {
             "area_mm2" | "volume_mm3" if name == "probe" => {
                 json!({"type":"number","exclusiveMinimum":0})
             }
-            "mean_displacement_mm" => array(json!({"type":"number"}), 3, 3),
+            "mean_displacement_mm" | "point_mm" => array(json!({"type":"number"}), 3, 3),
             "at_mm" | "area_mm2" | "mean_von_mises_mpa" => json!({"type":"number"}),
             "min" | "max" if name == "section" => object(
                 json!({"element_id":{"type":"integer","minimum":0}, "von_mises_mpa":{"type":"number"},
@@ -313,8 +313,9 @@ fn definitions() -> Vec<Value> {
         tool("job","Poll by exactly one of job_id or request_key. wait_ms defaults to 0. Set cancel:true to request cancellation. Use trace:true to plot relative_residual against elapsed_ms or iteration, even after completion. On solve_failed, see error.trace.",
             object(extend(json!({"job_id":id,"cancel":boolean,
                 "trace":{"type":"boolean","default":false,"description":"Return an ordered snapshot. Replace the previous trace on each poll. Long runs retain the first and latest samples and set trace_downsampled."}}),&wait),&[]),job_keys,false),
-        tool("results","Page solved nodes (mm, N), raw tet elements (MPa), fixed-node reactions, exterior facets or warnings. Filter by face ID or exact zero-based ids. Pages stop at 128 rows or 24 KiB of rows. Follow next_offset until null. Export large ranges.",
+        tool("results","Page solved nodes (mm, N), raw tet elements (MPa), fixed-node reactions, exterior facets or warnings. Filter by face ID or exact zero-based ids. For elements, use point_mm [x,y,z] instead to get raw stress, strain and signed displacement in every tet containing the undeformed point. Follow next_offset until null (128 rows or 24 KiB per page). Export large ranges.",
             object(extend(json!({"job_id":id,"face":id,"table":choice(&["nodes","elements","reactions","facets","warnings"]),
+                "point_mm":array(json!({"type":"number","minimum":-1e75,"maximum":1e75}),3,3),
                 "ids":array(count.clone(),1,PAGE_LIMIT)}),&page), &["job_id","table"]), &["job_id","revision","total","rows"],true),
         tool("probe","Min/max, zero-based IDs and locations for a scalar on the whole job or one face. Face extrema use unique nodes or adjoining tetrahedra. Set include_means for signed displacement and raw von Mises means. Reaction probes return resultant_n over restrained nodes.",
             object(json!({"job_id":id,"face":id,"field":choice(&crate::results::fields()),
