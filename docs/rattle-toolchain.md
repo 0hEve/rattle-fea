@@ -44,10 +44,12 @@ Clang compiles it at `-O3`. This uses the Xcode Command Line Tools, tested
 with Python 3.9.6 and Apple Clang 21.0.0 on macOS 27.2.1. The standalone
 solver remains single-threaded.
 
-Unsupported operations stop the build. There is no automatic retry. Omit
-`--release` to build with the baseline generator, which remains the default
-for `tools/rattle/test` and macOS packaging. Investigate any disagreement
-between successful builds before using the results.
+The [macOS packager](build.md#optional-standalone-rattle-solver) uses
+`--release` for `rattle-native`. Unsupported operations stop the build.
+There is no automatic retry. Omit `--release` from the wrapper command
+to build a local baseline executable. This remains the default for
+`tools/rattle/test`. Investigate any disagreement between successful
+builds before using the results.
 
 To time the two build modes, compile the same source twice with different
 output paths. Prepare a [deck](cli.md#check-the-standalone-rattle-solver)
