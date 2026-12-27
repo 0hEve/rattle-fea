@@ -7,19 +7,26 @@ Prefer the local `rattle-fea` MCP server when available. Start with
 Expect 0.005 mm extension, 10 MPa axial stress and a −1000 N X reaction.
 For a saved study, pass `study_path` instead of `preset`. Paths are relative
 to the configured study directory. Load JSON and CAD only from authorized roots.
+If a client still shows an old tool list after an upgrade, reconnect it and
+check for `view`, `section`, `faces.point_mm` and `probe.include_means`.
+Save open studies before reconnecting.
 
 1. For a new part, open `geometry` with its units and mesh settings. Inspect
-   the bounds, volume, material and warnings. Resolve supports and loads with
-   `faces` using geometry and `expect_count`. Recheck every selection after remeshing.
+   the bounds, volume, material and warnings. For a known point inside a
+   face, pass `point_mm` and `expect_count:1` to `faces`. Check the area and
+   normal. Use `view` with the face ID to see the selection. Recheck after remeshing.
 2. Send constraints and loads together in `study_edit` with `expected_revision`.
    Check the resultant before `solve`. Specify the total force **per face**.
-3. If running, call `job` with `wait_ms`. Check convergence, force balance and
-   warnings. Use `probe` for face extrema and `results` with IDs for individual
-   records. Use `section` for an interior cut, then request the element IDs
-   it returns. Report raw peaks with units, coordinates and mesh size.
+3. If running, call `job` with `wait_ms`. Request `trace:true` for convergence
+   over time. Check force and moment balance and warnings. For a face mean,
+   call `probe` with `include_means:true`. Use `section` for an interior cut and
+   `results` with IDs for individual records. These queries avoid paging the
+   full mesh. Report raw peaks with units, coordinates, mesh size and whether
+   the peak element touches a restraint.
    Check mesh refinement separately before drawing engineering conclusions.
-4. Use `write` to save a study for the desktop or export VTU/CSV. Prefer new
-   paths under `Studies/`. Close finished studies. Handles expire on server exit.
+4. Use `write` with a new path relative to the server root to save a study
+   for the desktop. For full fields, prefer `vtu_binary` or the two CSV tables.
+   Close finished studies. Handles expire on server exit.
 
 See [MCP tools](docs/mcp.md), [plane selection](examples/mcp/plate.py),
 [point selection and sections](examples/mcp/bracket.py) and the [CLI](docs/cli.md).
