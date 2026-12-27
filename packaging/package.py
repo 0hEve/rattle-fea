@@ -193,16 +193,67 @@ def verify(package, folder, platform):
     return check / folder.name
 
 
+def check_bar(source, result, tolerance):
+    if not (
+        result["relative_residual"] <= tolerance
+        and abs(result["max_displacement_mm"] - 0.005) < 5e-9
+        and abs(result["max_von_mises_mpa"] - 10.0) < 1e-5
+        and abs(result["reaction_n"][0] + 1000.0) < 0.001
+    ):
+        raise SystemExit(f"{source} failed the axial check: {result}")
+    print(f"{source} passed the axial check.")
+
+
+def smoke_mcp(server, examples):
+    # A request key lets the second RPC wait for the same solve over stdio.
+    def call(request_id, tool, **args):
+        params = {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+            "name": tool,
+            "arguments": {"request_key": "packaged-bar", "wait_ms": 1000, **args},
+        }
+        return json.dumps({
+            "jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params
+        }) + "\n"
+
+    requests = call(1, "study_open", study_path="bar.json", solve=True) + call(2, "job")
+    output = subprocess.check_output(
+        [server, "--root", examples], cwd=server.parent, input=requests.encode(), timeout=30
+    )
+    replies = output.splitlines()
+    if len(replies) != 2:
+        raise SystemExit(f"Expected two MCP replies, received {len(replies)}")
+    results = []
+    for request_id, line in enumerate(replies, 1):
+        reply = json.loads(line)
+        if (
+            reply.get("jsonrpc") != "2.0" or reply.get("id") != request_id
+            or "error" in reply or reply.get("result", {}).get("isError") is not False
+        ):
+            raise SystemExit(f"Unexpected MCP reply: {reply}")
+        results.append(reply["result"]["structuredContent"])
+    opened, job = results
+    if opened["job_id"] != job["job_id"] or job["state"] != "succeeded":
+        raise SystemExit(f"MCP did not complete the requested job: {job}")
+    check_bar("Packaged MCP bar.json", job["summary"], opened["solver"]["relative_tolerance"])
+
+
 def smoke_test(folder, platform, check_cad):
     suffix = ".exe" if platform == "windows-x64" else ""
     desktop = folder / ("rattle-desktop" + suffix)
     if platform == "macos-arm64":
         desktop = folder / "Rattle FEA.app/Contents/MacOS/rattle-desktop"
-    # Wait for the process directly. A Windows GUI executable may have no console.
-    subprocess.run(
-        [desktop, "--help"], cwd=folder, stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True, timeout=30,
-    )
+    # Windows GUI apps may have no console. Check both Clap exit codes directly.
+    for option, expected in (("--help", 0), ("--invalid-option", 2)):
+        process = subprocess.run(
+            [desktop, option], cwd=folder, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
+        )
+        if process.returncode != expected:
+            raise SystemExit(f"Desktop {option} exited {process.returncode}: {process.stdout!r}")
 
     cli = folder / ("rattle" + suffix)
     studies = ["bar.json"]
@@ -211,15 +262,8 @@ def smoke_test(folder, platform, check_cad):
     for study in studies:
         command = [cli, "solve", "examples/" + study]
         report = json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
-        result = report["summary"]
-        if not (
-            result["relative_residual"] <= report["solver"]["relative_tolerance"]
-            and abs(result["max_displacement_mm"] - 0.005) < 5e-9
-            and abs(result["max_von_mises_mpa"] - 10.0) < 1e-5
-            and abs(result["reaction_n"][0] + 1000.0) < 0.001
-        ):
-            raise SystemExit(f"Packaged CLI failed the axial check for {study}: {result}")
-        print(f"Packaged CLI solved {study} within the axial reference tolerances.")
+        check_bar(f"Packaged CLI {study}", report["summary"], report["solver"]["relative_tolerance"])
+    smoke_mcp(folder / ("rattle-mcp" + suffix), folder / "examples")
 
 
 def main():

@@ -134,13 +134,18 @@ python packaging/package.py --check-cad
 
 Each native runner tests the locked workspace, installs Gmsh, exercises STEP
 and STL import and checks the end faces and solutions of both CAD bars.
-The packager runs the extracted desktop executable with `--help` and solves
-`examples/bar.json` with the extracted CLI. CI adds `--check-cad` to solve
-the packaged STEP and STL bars too. Each bar must meet its residual target
-and reproduce 0.005 mm extension, 10 MPa peak von Mises stress and a
-−1,000 N X reaction within the [axial test tolerances](../crates/cli/tests/cli.rs).
+Before uploading, the packager extracts the archive and runs all three programs.
 
-Check each platform's job separately. A successful desktop process exit
-doesn't establish that a window rendered. Check interactive graphics, MCP
-integration and [engineering results](verification-plan.md) separately on the
-intended system.
+- The desktop must accept `--help` and reject an unknown option. Both checks
+  use process exit codes so they also work with the Windows GUI executable.
+- The CLI solves `examples/bar.json`. CI adds `--check-cad` to solve the
+  packaged STEP and STL bars too.
+- The packager launches `rattle-mcp` with the extracted examples directory
+  as its root. It sends `study_open` and `job` over JSON-RPC on standard
+  input and checks the completed bar solution from the same job.
+
+Each bar must meet its residual target and reproduce 0.005 mm extension,
+10 MPa peak von Mises stress and a −1,000 N X reaction within the
+[axial test tolerances](../crates/cli/tests/cli.rs). Check each platform's
+job separately. Verify interactive graphics, client configuration and
+[engineering results](verification-plan.md) on the intended system.

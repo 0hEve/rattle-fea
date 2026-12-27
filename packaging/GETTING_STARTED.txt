@@ -31,9 +31,10 @@ The installer checks the official Gmsh download before installation.
 Linux may need additional graphics libraries. For setup and troubleshooting,
 see https://github.com/0hEve/rattle-fea/blob/main/docs/install-gmsh.md
 
-Try examples/bar-step.json, examples/bar-stl.json or examples/plate.json
-in place of examples/bar.json. Check the selected faces after changing a
-model or Gmsh version. Verify results before making engineering decisions.
+Try examples/bar-step.json, examples/bar-stl.json, examples/plate.json or
+examples/bracket/bracket.json in place of examples/bar.json. Check the
+selected faces after changing a model or Gmsh version. Verify results
+before making engineering decisions.
 
 Connect an agent
 ----------------
