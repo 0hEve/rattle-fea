@@ -153,6 +153,46 @@ pub fn describe_faces(mesh: &mut Mesh, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Signed six-volume and squared edge lengths for both import and inspection.
+pub(crate) fn tet_geometry([a, b, c, d]: [V3; 4]) -> (f64, [f64; 6]) {
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ad = sub(d, a);
+    let edges = [ab, ac, ad, sub(c, b), sub(d, b), sub(d, c)];
+    (dot(ab, cross(ac, ad)), edges.map(|e| dot(e, e)))
+}
+
+pub(crate) fn mean_ratio(det: f64, sum_edge2: f64) -> f64 {
+    // Mean ratio = 12 (3 V)^(2/3) / sum(edge^2). Take the cube root
+    // first so uniformly large and small tetrahedra retain their quality.
+    let length = (0.5 * det.abs()).cbrt();
+    (12.0 * length * length / sum_edge2).min(1.0)
+}
+
+pub(crate) fn warn_quality(warnings: &mut Vec<String>, element: Option<usize>, quality: f64) {
+    const PREFIX: &str = "Low tetrahedron quality ";
+    // Inspection can follow edits to a generated mesh. Refresh the original
+    // warning in place, including when a previously poor mesh was repaired.
+    let previous = warnings.iter().position(|w| w.starts_with(PREFIX));
+    if quality < 0.1 {
+        let warning = match element {
+            Some(i) => format!(
+                "{PREFIX}at element {i} (mean ratio {quality:.3e}). Inspect thin or distorted cells and refine the mesh."
+            ),
+            None => format!(
+                "{PREFIX}on the block grid (mean ratio {quality:.3e}). Increase divisions along the axis with the largest cell spacing."
+            ),
+        };
+        if let Some(i) = previous {
+            warnings[i] = warning;
+        } else {
+            warnings.push(warning);
+        }
+    } else if let Some(i) = previous {
+        warnings.remove(i);
+    }
+}
+
 struct Measures {
     volume: Sum,
     quality: Sum,
@@ -197,11 +237,7 @@ fn measure(nodes: &[V3], tets: &[[u32; 4]], start: usize) -> Result<Measures> {
             tet.iter().all(|&n| (n as usize) < nodes.len()),
             "element {index} references a missing node"
         );
-        let [a, b, c, d] = tet.map(|n| nodes[n as usize]);
-        let ab = sub(b, a);
-        let ac = sub(c, a);
-        let ad = sub(d, a);
-        let det = dot(ab, cross(ac, ad));
+        let (det, edges2) = tet_geometry(tet.map(|n| nodes[n as usize]));
         let volume = det / 6.0;
         ensure!(
             volume.is_finite() && volume > 0.0,
@@ -210,16 +246,12 @@ fn measure(nodes: &[V3], tets: &[[u32; 4]], start: usize) -> Result<Measures> {
         let mut min = f64::INFINITY;
         let mut max = 0.0_f64;
         let mut sum = 0.0;
-        for edge in [ab, ac, ad, sub(c, b), sub(d, b), sub(d, c)] {
-            let squared = dot(edge, edge);
+        for squared in edges2 {
             min = min.min(squared);
             max = max.max(squared);
             sum += squared;
         }
-        // Mean ratio = 12 (3 V)^(2/3) / sum(edge^2). Take the cube root
-        // first so uniformly large and small tetrahedra retain their quality.
-        let length = (0.5 * det).cbrt();
-        let quality = (12.0 * length * length / sum).min(1.0);
+        let quality = mean_ratio(det, sum);
         ensure!(
             min > 0.0 && sum.is_finite() && quality > 0.0,
             "element {index} edge lengths or quality are out of range"
@@ -270,12 +302,8 @@ pub fn mesh_stats(mesh: &Mesh) -> Result<MeshStats> {
         "mesh volume is out of range"
     );
     let mut warnings = mesh.warnings.clone();
-    if total.min_quality < 0.1 {
-        warnings.push(format!(
-            "Low tetrahedron quality at element {} (mean ratio {:.3e}). Inspect thin or distorted cells and refine the mesh.",
-            total.worst_element, total.min_quality
-        ));
-    }
+    let element = mesh.grid.is_none().then_some(total.worst_element);
+    warn_quality(&mut warnings, element, total.min_quality);
     Ok(MeshStats {
         nodes: mesh.nodes.len(),
         elements: mesh.tets.len(),

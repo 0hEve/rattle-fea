@@ -297,6 +297,8 @@ fn step_units_and_paths_and_stl_scale_match_the_bar() {
         let stats = mesh_stats(&mesh).unwrap();
         verify(&mesh);
         assert_eq!(mesh.faces.len(), 6);
+        assert!(mesh.warnings.iter().any(|w| w.contains("heuristic")));
+        assert!(!mesh.warnings.iter().any(|w| w.contains("Mesh vs")));
         assert!((stats.volume_mm3 / (10_000. * scale.powi(3)) - 1.).abs() < 1e-8);
         let end = mesh.faces.iter().find(|f| f.normal[0] > 0.99999).unwrap();
         assert!((end.center_mm[0] - 100. * scale).abs() < 1e-7);

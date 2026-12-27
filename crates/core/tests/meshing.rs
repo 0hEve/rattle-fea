@@ -54,10 +54,21 @@ fn target_size_rounds_up_and_explicit_divisions_override_it() {
 
     settings.divisions = Some([3, 5, 6]);
     settings.size_mm = 1e-12;
-    let mesh = build_mesh(&geometry, &settings).unwrap();
+    let mut mesh = build_mesh(&geometry, &settings).unwrap();
     assert_eq!(mesh.grid, settings.divisions);
     assert_eq!(mesh.nodes.last(), Some(&size_mm));
-    assert!(mesh.warnings.is_empty());
+    // Three cells across and a 28:1 spacing ratio warrant both checks.
+    assert_eq!(mesh.warnings.len(), 2);
+    assert!(mesh.warnings.iter().any(|w| w.contains("quality")));
+    assert_eq!(mesh_stats(&mesh).unwrap().warnings, mesh.warnings);
+
+    // Refresh element shape after an edit, preserving the cell-count warning.
+    for point in &mut mesh.nodes {
+        point[0] /= 10.;
+    }
+    let warnings = mesh_stats(&mesh).unwrap().warnings;
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("bending"));
 }
 
 #[test]

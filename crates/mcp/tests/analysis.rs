@@ -49,6 +49,33 @@ fn axial(c: &mut Client) -> Value {
 }
 
 #[test]
+fn mesh_warnings_reach_inspection_summary_and_results_once() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let run = c.ok(
+        "study_open",
+        json!({"preset":"axial_bar","mesh":{"divisions":[1,3,3]},"solve":true}),
+    );
+    let job = finish(&mut c, run);
+    let inspect = c.ok(
+        "study_inspect",
+        json!({"study_id":job["study_id"],"section":"warnings"}),
+    );
+    let results = c.ok(
+        "results",
+        json!({"job_id":job["job_id"],"table":"warnings"}),
+    );
+    let warnings = &job["summary"]["warnings"];
+    assert_eq!(inspect["rows"], *warnings);
+    assert_eq!(results["total"], 2);
+    assert_eq!(warnings.as_array().unwrap().len(), 2);
+    for (i, kind) in ["bending", "quality"].iter().enumerate() {
+        assert!(warnings[i].as_str().unwrap().contains(kind));
+        assert_eq!(results["rows"][i]["message"], warnings[i]);
+    }
+}
+
+#[test]
 fn principal_stress_and_strain_keep_the_load_sign_and_the_solved_material() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);

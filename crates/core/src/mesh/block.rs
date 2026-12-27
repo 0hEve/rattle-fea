@@ -44,7 +44,8 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
     let [nx, ny, nz] = divisions;
     let step: V3 = std::array::from_fn(|i| size[i] / divisions[i] as f64);
     let volume: f64 = size.iter().product();
-    let tet_volume = step.iter().product::<f64>() / 6.0;
+    let cell_volume = step.iter().product::<f64>();
+    let tet_volume = cell_volume / 6.0;
     // In a diagonal path each squared step appears in three edge lengths,
     // except the middle step, which appears in four. Check the largest sum
     // used by the mean ratio before reserving any mesh storage.
@@ -68,11 +69,15 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
         facets: Vec::with_capacity(4 * (nx * ny + ny * nz + nz * nx)),
         ..Mesh::default()
     };
-    if divisions.iter().any(|&n| n < 3) {
+    if divisions.iter().any(|&n| n <= 3) {
         mesh.warnings.push(format!(
-            "Block has fewer than three cells along at least one axis ({nx} × {ny} × {nz}). Refine through the thickness to check bending accuracy."
+            "Block has three or fewer cells along at least one axis ({nx} × {ny} × {nz}). For bending, refine through the thickness and compare deflection."
         ));
     }
+    // Each tet has determinant equal to the cell volume. The largest edge
+    // sum gives the worst of the six repeated shapes without a mesh scan.
+    let quality = super::mean_ratio(cell_volume, max_sum);
+    super::warn_quality(&mut mesh.warnings, None, quality);
 
     // Pin endpoints to the requested dimensions, even for non-binary spacing.
     let coordinate = |axis: usize, n: usize| {

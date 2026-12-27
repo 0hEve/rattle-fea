@@ -1,7 +1,7 @@
 //! Streaming reader for the binary, renumbered, first-order MSH 2.2 we request.
 //! No text conversion of floating-point coordinates or complete file buffer.
-use super::topology::{attach, cross, dot, sub};
-use crate::{Facet, Mesh};
+use super::topology::attach;
+use crate::{mesh, Facet, Mesh, Sum};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
@@ -34,7 +34,11 @@ fn expect(r: &mut impl BufRead, value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read(input: impl Read, max_nodes: usize, kind: &str) -> Result<(Mesh, Vec<String>)> {
+pub(super) fn read(
+    input: impl Read,
+    max_nodes: usize,
+    kind: &str,
+) -> Result<(Mesh, Vec<String>, f64)> {
     let r = &mut BufReader::with_capacity(256 * 1024, input);
     expect(r, "$MeshFormat")?;
     expect(r, "2.2 1 8")?;
@@ -76,7 +80,10 @@ pub(super) fn read(input: impl Read, max_nodes: usize, kind: &str) -> Result<(Me
         .context("Invalid Gmsh element count")?;
     mesh.tets.reserve(left.min(6 * count));
     let mut tags = BTreeMap::new();
-    let mut volume = None;
+    let mut volume_tag = None;
+    let mut volume = Sum::default();
+    let mut min_quality = 1.;
+    let mut worst_element = 0;
     let mut used = vec![false; count];
     while left != 0 {
         let element = number(r)?;
@@ -123,17 +130,24 @@ pub(super) fn read(input: impl Read, max_nodes: usize, kind: &str) -> Result<(Me
                 });
             } else if width == 4 {
                 ensure!(
-                    *volume.get_or_insert(entity) == entity,
+                    *volume_tag.get_or_insert(entity) == entity,
                     "Gmsh returned multiple volumes. Export one solid"
                 );
-                let [a, b, c, d] = mesh.vertices(nodes);
-                let signed = dot(sub(b, a), cross(sub(c, a), sub(d, a))) / 6.;
+                let (det, edges2) = mesh::tet_geometry(mesh.vertices(nodes));
+                let signed = det / 6.;
                 ensure!(
                     signed.is_finite() && signed != 0.,
                     "Degenerate Gmsh tetrahedron {id}. Inspect small features and mesh sizing"
                 );
                 if signed < 0. {
                     nodes.swap(2, 3);
+                }
+                // Reuse the orientation check instead of a second statistics pass.
+                volume.add(signed.abs());
+                let quality = mesh::mean_ratio(det, edges2.iter().sum());
+                if quality < min_quality {
+                    min_quality = quality;
+                    worst_element = mesh.tets.len();
                 }
                 for n in nodes {
                     used[n as usize] = true;
@@ -165,5 +179,7 @@ pub(super) fn read(input: impl Read, max_nodes: usize, kind: &str) -> Result<(Me
     for facet in &mut mesh.facets {
         facet.face = tags[&facet.face];
     }
-    Ok((mesh, ids))
+    ensure!(volume.value.is_finite(), "Mesh volume is out of range");
+    mesh::warn_quality(&mut mesh.warnings, Some(worst_element), min_quality);
+    Ok((mesh, ids, volume.value))
 }

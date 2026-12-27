@@ -6,7 +6,7 @@ mod stl;
 mod topology;
 mod units;
 
-use crate::{mesh, Geometry, Mesh, MeshSettings, MAX_NODES};
+use crate::{mesh, Geometry, Mesh, MeshSettings, Sum, MAX_NODES};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
 
@@ -62,21 +62,74 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
         gmsh::Source::Step
     };
-    let warnings = gmsh::run(work, source, settings, &fields)?;
+    let (measures, warnings) = gmsh::run(work, source, settings, &fields)?;
     let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
-    let (mut mesh, ids) = msh::read(file, settings.max_nodes, kind)?;
-    mesh.warnings = warnings;
+    let (mut mesh, ids, volume) = msh::read(file, settings.max_nodes, kind)?;
     if let Some(warning) = unit_warning {
         mesh.warnings.insert(0, warning.into());
-    }
-    if kind == "stl" {
-        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
     }
     mesh::describe_faces(&mut mesh, &ids)?;
     for local in &settings.face_sizes {
         mesh.face_index(&local.face)?;
     }
+    let mut area = Sum::default();
+    for face in &mesh.faces {
+        area.add(face.area_mm2);
+    }
+    ensure!(area.value.is_finite(), "Mesh surface area is out of range");
+    // Keep the actionable diagnostics visible even in bounded summaries.
+    warn_resolution(
+        &mut mesh.warnings,
+        kind,
+        measures,
+        volume,
+        area.value,
+        settings.size_mm,
+    );
+    mesh.warnings.extend(warnings);
+    if kind == "stl" {
+        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
+    }
     Ok(mesh)
+}
+
+fn warn_resolution(
+    warnings: &mut Vec<String>,
+    kind: &str,
+    source: gmsh::SourceMeasures,
+    volume: f64,
+    area: f64,
+    target: f64,
+) {
+    let display = |n: f64| {
+        if (0.1..1.).contains(&n) {
+            format!("{n:.3}")
+        } else if (1.0..1e6).contains(&n) {
+            format!("{n:.2}")
+        } else {
+            format!("{n:.2e}")
+        }
+    };
+    let dv = (volume - source.volume_mm3) / source.volume_mm3;
+    let da = (area - source.area_mm2) / source.area_mm2;
+    if dv.abs() > 0.02 || da.abs() > 0.02 {
+        let advice = if kind == "stl" {
+            "Check the STL facets."
+        } else {
+            "Raise curvature_samples."
+        };
+        warnings.push(format!(
+            "Mesh vs {} volume {}/{} mm³ ({:+.1}%), surface area {}/{} mm² ({:+.1}%). Lower size_mm, clear min_size_mm. {advice}",
+            kind.to_ascii_uppercase(), display(volume), display(source.volume_mm3), dv * 100.,
+            display(area), display(source.area_mm2), da * 100.,
+        ));
+    }
+    if source.shortest_span_mm < 3. * target {
+        warnings.push(format!(
+            "Bending may be too stiff. Shortest span {} mm < 3 × {} mm global target (axis-aligned heuristic). Lower size_mm and recheck deflection.",
+            display(source.shortest_span_mm), display(target),
+        ));
+    }
 }
 
 fn validate(s: &MeshSettings) -> Result<()> {
