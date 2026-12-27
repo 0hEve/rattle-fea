@@ -287,6 +287,10 @@ commit. The default is to commit.
 - Mesh and solver objects patch existing fields. Explicit block cell
   counts `divisions:[nx,ny,nz]` override spacing. Setting `size_mm` alone
   clears previous divisions. Use `null` to clear `divisions` or `min_size_mm`.
+  On STEP and STL, `min_size_mm` limits the smallest spacing the mesher
+  targets. The finished mesh can have shorter edges than `min_size_mm` and
+  longer edges than `size_mm`. Read `mesh.min_edge_mm` and `mesh.max_edge_mm`
+  after each remesh to check the actual range.
   [CAD sizing](cad.md) also supports `curvature_samples`, `feature_angle_deg`
   and `optimize`. Each mesh is capped at `max_nodes`, at most 1,000,000.
   When a request exceeds the cap, `mesh_error` reports `stage`, `max_nodes`

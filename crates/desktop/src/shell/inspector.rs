@@ -175,15 +175,16 @@ impl Desktop {
             }
         } else {
             let mut min = s.min_size_mm.is_some();
-            if ui.checkbox(&mut min, "Set minimum size").changed() {
+            if ui.checkbox(&mut min, "Set minimum target").changed() {
                 s.min_size_mm = min.then_some(s.size_mm * 0.25);
             }
             if let Some(v) = &mut s.min_size_mm {
                 input(
                     ui,
-                    "Minimum · mm",
+                    "Min. target · mm",
                     value_field(v).speed(0.01).max_decimals(8),
                 );
+                ui.weak("Edges can be shorter. Check the measured range under Current mesh.");
             }
             input(
                 ui,
