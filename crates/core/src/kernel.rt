@@ -1,24 +1,127 @@
-// Functions must compile with both Rattle and Rust. Tensors xx yy zz xy yz zx, engineering shear for strains.
-pub fn lame(_young: f64, _poisson: f64) -> (f64, f64) {
-    todo!()
+// Shared Rattle and Rust Tet4 arithmetic. Components are xx yy zz xy yz zx.
+// Strains use engineering shear (twice the tensor shear), stresses use physical shear.
+
+/// Lamé constants (lambda, shear modulus) for E > 0 and -1 < nu < 0.5.
+pub fn lame(young: f64, poisson: f64) -> (f64, f64) {
+    let mu = young / (2.0 * (1.0 + poisson));
+    (2.0 * mu * poisson / (1.0 - 2.0 * poisson), mu)
 }
-/// Returns (signed volume, gradients of the four shape functions).
-pub fn gradients(_p: [[f64; 3]; 4]) -> (f64, [[f64; 3]; 4]) {
-    todo!()
+
+fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-pub fn strain(_g: [[f64; 3]; 4], _u: [[f64; 3]; 4]) -> [f64; 6] {
-    todo!()
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
-pub fn stress(_e: [f64; 6], _lambda: f64, _mu: f64) -> [f64; 6] {
-    todo!()
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-pub fn von_mises(_s: [f64; 6]) -> f64 {
-    todo!()
+
+/// Signed volume and the four constant shape gradients. A zero determinant
+/// has no inverse. Callers must reject nonpositive or nonfinite volumes.
+pub fn gradients(p: [[f64; 3]; 4]) -> (f64, [[f64; 3]; 4]) {
+    let a = difference(p[1], p[0]);
+    let b = difference(p[2], p[0]);
+    let c = difference(p[3], p[0]);
+    let bc = cross(b, c);
+    let det = dot(a, bc);
+    if det == 0.0 {
+        return (0.0, [[f64::NAN; 3]; 4]);
+    }
+
+    // Rows of the inverse Jacobian. N0 = 1 - N1 - N2 - N3.
+    let mut g = [[0.0; 3], bc, cross(c, a), cross(a, b)];
+    let inverse = 1.0 / det;
+    for k in 0..3 {
+        g[1][k] *= inverse;
+        g[2][k] *= inverse;
+        g[3][k] *= inverse;
+        g[0][k] = -(g[1][k] + g[2][k] + g[3][k]);
+    }
+    (det / 6.0, g)
 }
-/// 3 by 3 stiffness sub-block, row node i and column node j.
-pub fn block(_gi: [f64; 3], _gj: [f64; 3], _volume: f64, _lambda: f64, _mu: f64) -> [[f64; 3]; 3] {
-    todo!()
+
+pub fn strain(g: [[f64; 3]; 4], u: [[f64; 3]; 4]) -> [f64; 6] {
+    // Subtract the rigid translation first, using sum(grad Ni) = 0.
+    let mut e = [0.0; 6];
+    for i in 1..4 {
+        let d = difference(u[i], u[0]);
+        e[0] += d[0] * g[i][0];
+        e[1] += d[1] * g[i][1];
+        e[2] += d[2] * g[i][2];
+        e[3] += d[0] * g[i][1] + d[1] * g[i][0];
+        e[4] += d[1] * g[i][2] + d[2] * g[i][1];
+        e[5] += d[2] * g[i][0] + d[0] * g[i][2];
+    }
+    e
 }
-pub fn internal_forces(_g: [[f64; 3]; 4], _s: [f64; 6], _volume: f64) -> [[f64; 3]; 4] {
-    todo!()
+
+pub fn stress(e: [f64; 6], lambda: f64, mu: f64) -> [f64; 6] {
+    let pressure_term = lambda * (e[0] + e[1] + e[2]);
+    [
+        pressure_term + 2.0 * mu * e[0],
+        pressure_term + 2.0 * mu * e[1],
+        pressure_term + 2.0 * mu * e[2],
+        mu * e[3],
+        mu * e[4],
+        mu * e[5],
+    ]
+}
+
+/// Equivalent stress. Scale the differences before squaring to avoid overflow
+/// and underflow, even for a small shear superposed on a large hydrostatic load.
+pub fn von_mises(s: [f64; 6]) -> f64 {
+    let mut d = [s[0] - s[1], s[1] - s[2], s[2] - s[0], s[3], s[4], s[5]];
+    let mut scale = 0.0;
+    for i in 0..6 {
+        let a = d[i].abs();
+        if !a.is_finite() {
+            return a;
+        }
+        if a > scale {
+            scale = a;
+        }
+    }
+    if scale == 0.0 {
+        return 0.0;
+    }
+    for i in 0..6 {
+        d[i] /= scale;
+    }
+    let normal = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let shear = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
+    scale * (0.5 * normal + 3.0 * shear).sqrt()
+}
+
+/// Block (i,j) of volume * B^T D B. The transposed block is (j,i).
+pub fn block(gi: [f64; 3], gj: [f64; 3], volume: f64, lambda: f64, mu: f64) -> [[f64; 3]; 3] {
+    let mut k = [[0.0; 3]; 3];
+    let diagonal = mu * dot(gi, gj);
+    for a in 0..3 {
+        for b in 0..3 {
+            k[a][b] = lambda * (gi[a] * gj[b]) + mu * (gj[a] * gi[b]);
+        }
+        k[a][a] += diagonal;
+        for b in 0..3 {
+            k[a][b] *= volume;
+        }
+    }
+    k
+}
+
+/// Element nodal forces (including reactions), volume * B^T sigma.
+pub fn internal_forces(g: [[f64; 3]; 4], s: [f64; 6], volume: f64) -> [[f64; 3]; 4] {
+    let mut forces = [[0.0; 3]; 4];
+    for i in 0..4 {
+        forces[i][0] = volume * (s[0] * g[i][0] + s[3] * g[i][1] + s[5] * g[i][2]);
+        forces[i][1] = volume * (s[3] * g[i][0] + s[1] * g[i][1] + s[4] * g[i][2]);
+        forces[i][2] = volume * (s[5] * g[i][0] + s[4] * g[i][1] + s[2] * g[i][2]);
+    }
+    forces
 }
