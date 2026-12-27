@@ -2,6 +2,7 @@ mod commands;
 mod files;
 mod inspector;
 mod jobs;
+mod launch;
 mod model;
 mod results;
 mod style;
@@ -64,6 +65,7 @@ pub struct Desktop {
     dialog: Option<Dialog>,
     closing: bool,
     title: String,
+    launch: Option<launch::Launch>,
 }
 
 impl Desktop {
@@ -82,6 +84,7 @@ impl Desktop {
             dialog: None,
             closing: false,
             title: String::new(),
+            launch: None,
         };
         let result = if let Some(path) = path {
             app.open(path)
@@ -213,6 +216,11 @@ impl Desktop {
                     self.go(Tab::Faces);
                 }
                 self.viewport.fit();
+                // A file normally stops after meshing. The built-in example
+                // already starts its own solve when the mesh is installed.
+                if self.launch.is_some() && self.doc.job.is_none() {
+                    self.solve();
+                }
             }
             Some(Change::Solved) if self.display.auto_warp => {
                 self.display.warp = self.auto_scale();
@@ -279,6 +287,7 @@ impl Desktop {
 
     fn show(&mut self, ctx: &Context) {
         self.tick(ctx);
+        let generation = self.doc.generation;
         if ctx.input(|i| i.viewport().close_requested())
             && !self.closing
             && (self.doc.dirty || self.has_draft())
@@ -332,10 +341,20 @@ impl Desktop {
         if self.doc.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(75));
         }
+        self.finish_launch(ctx, generation);
     }
 }
 
 impl eframe::App for Desktop {
+    fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
+        if self.launch.as_ref().is_some_and(launch::Launch::capturing) {
+            // Keep the requested study and view stable, including hover popups.
+            input
+                .events
+                .retain(|e| matches!(e, Event::Screenshot { .. }));
+        }
+    }
+
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.show(ctx);
     }
