@@ -1,4 +1,7 @@
-use rattle_core::{materials, prepare, Boundary, Constraint, Face, Facet, Load, Mesh, Study, V3};
+use rattle_core::{
+    build_mesh, materials, prepare, solve, Boundary, Cancel, Constraint, Face, Facet, Geometry,
+    Load, Mesh, MeshSettings, Study, V3,
+};
 
 const ALL: [bool; 3] = [true; 3];
 const X: [bool; 3] = [true, false, false];
@@ -290,11 +293,107 @@ fn rank_detects_a_free_rotation_despite_nine_locks_on_three_axes() {
 }
 
 #[test]
+fn roller_rank_ignores_roundoff_even_when_a_short_lever_comes_first() {
+    for size in [1e-12, 10., 1e8] {
+        let study = Study {
+            geometry: Geometry::Block { size_mm: [size; 3] },
+            mesh: MeshSettings {
+                divisions: Some([1; 3]),
+                ..Default::default()
+            },
+            constraints: vec![support("z-", X), support("y-", Y), support("x-", Z)],
+            loads: vec![force("y+", [0., 100., 0.])],
+            ..Study::default()
+        };
+        for skew in [0., 1e-7] {
+            let mut mesh = build_mesh(&study.geometry, &study.mesh).unwrap();
+            mesh.grid = None;
+            // Rotation about Y remains free. At the second node the X lock
+            // sees only roundoff in Z and a zero or very short Y lever.
+            for [x, y, z] in &mut mesh.nodes {
+                *y += skew * *x;
+                *z += f64::EPSILON * *x;
+            }
+            rejects(&mesh, &study, "rank 5/6");
+
+            // A small but resolved tilt of the same plane does restrain Y rotation.
+            for [x, _, z] in &mut mesh.nodes {
+                *z += 1e-8 * *x;
+            }
+            prepare(&mesh, &study).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT in RATTLE_GMSH or on PATH"]
+fn step_quarter_turn_preserves_free_roller_rotation() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("box.geo"),
+        r#"SetFactory("OpenCASCADE");
+Box(1)={0,0,0,10,10,10};
+Save "plain.step";
+Rotate {{0,1,0},{0,0,0},Pi/2} { Volume{1}; }
+Save "rotated.step";
+"#,
+    )?;
+    let gmsh = std::env::var_os("RATTLE_GMSH").unwrap_or_else(|| "gmsh".into());
+    let status = std::process::Command::new(gmsh)
+        .current_dir(dir.path())
+        .env("GMSH_HOME", dir.path())
+        .args(["-nopopup", "-parse_and_exit", "-v", "2", "box.geo"])
+        .status()?;
+    assert!(status.success(), "Gmsh STEP export failed with {status}");
+
+    for name in ["plain.step", "rotated.step"] {
+        let mut study = Study {
+            geometry: Geometry::Step {
+                path: dir.path().join(name),
+            },
+            ..Study::default()
+        };
+        study.material.young_mpa = 200_000.;
+        study.material.poisson = 0.;
+        let mesh = build_mesh(&study.geometry, &study.mesh)?;
+        let side = |axis: usize, sign: f64| {
+            let face = mesh
+                .faces
+                .iter()
+                .find(|f| f.normal[axis] * sign > 0.99999)
+                .unwrap();
+            face.id.as_str()
+        };
+        study.constraints = vec![
+            support(side(2, -1.), X),
+            support(side(1, -1.), Y),
+            support(side(0, -1.), Z),
+        ];
+        study.loads = vec![force(side(1, 1.), [0., 100., 0.])];
+        rejects(&mesh, &study, "rank 5/6");
+
+        // A second X support removes the free rotation, allowing pure Y extension.
+        study.constraints.push(support(side(0, -1.), X));
+        let solution = solve(&mesh, &study, &Cancel::new(false), &|_, _| {})?;
+        assert!((solution.summary.max_displacement_mm - 5e-5).abs() < 1e-10);
+        assert!((solution.summary.reaction_n[1] + 100.).abs() < 1e-5);
+    }
+    Ok(())
+}
+
+#[test]
 fn each_connected_component_needs_its_own_six_independent_restraints() {
     let mut mesh = tetrahedron();
-    let second = tetrahedron();
-    mesh.nodes
-        .extend(second.nodes.iter().map(|p| [p[0] + 10., p[1], p[2]]));
+    // Neither the size nor the position of this solid should set the
+    // rotational tolerance for the first one.
+    let mut second = tetrahedron();
+    for p in &mut second.nodes {
+        *p = p.map(|x| (x + 10.) * 1e12);
+    }
+    for f in &mut second.faces {
+        f.area_mm2 *= 1e24;
+    }
+    mesh.nodes.extend(second.nodes);
     mesh.tets.push([4, 5, 6, 7]);
     mesh.facets.extend(
         second
