@@ -16,4 +16,5 @@ __pycache__/
 .vscode/
 graphify-out/
 .local/
+/Studies/
 *.log

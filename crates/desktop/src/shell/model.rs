@@ -1,0 +1,333 @@
+//! Lifetimes of the study, its mesh, face selections and derived results.
+use super::jobs::{Job, Meshed, Output, Work};
+use crate::viewport::Pick;
+use anyhow::Result;
+use rattle_core::{Constraint, Geometry, Load, Mesh, MeshSettings, Solution, Study};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub enum Entry {
+    Support(Constraint),
+    Load(Load),
+}
+
+impl Entry {
+    pub fn face_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Support(Constraint { face, .. })
+            | Self::Load(Load::Force { face, .. } | Load::Pressure { face, .. }) => Some(face),
+            Self::Load(Load::Gravity { .. }) => None,
+        }
+    }
+
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Support(_) => "Support",
+            Self::Load(Load::Force { .. }) => "Total force",
+            Self::Load(Load::Pressure { .. }) => "Pressure",
+            Self::Load(Load::Gravity { .. }) => "Gravity",
+        }
+    }
+}
+
+pub struct Edit {
+    pub entry: Entry,
+    pub index: Option<usize>,
+}
+
+impl Edit {
+    pub fn changed(&self, study: &Study) -> bool {
+        let Some(i) = self.index else { return true };
+        match &self.entry {
+            Entry::Support(c) => study.constraints.get(i) != Some(c),
+            Entry::Load(l) => study.loads.get(i) != Some(l),
+        }
+    }
+
+    pub fn commit(self, study: &mut Study, delete: bool) {
+        fn set<T>(items: &mut Vec<T>, index: Option<usize>, value: T, delete: bool) {
+            match (index, delete) {
+                (Some(i), true) => {
+                    items.remove(i);
+                }
+                (Some(i), false) => items[i] = value,
+                (None, false) => items.push(value),
+                (None, true) => {}
+            }
+        }
+        match self.entry {
+            Entry::Support(c) => set(&mut study.constraints, self.index, c, delete),
+            Entry::Load(l) => set(&mut study.loads, self.index, l, delete),
+        }
+    }
+}
+
+pub enum OnMesh {
+    Inspect,
+    Solve,
+    Remesh(Geometry, MeshSettings),
+}
+
+pub enum Change {
+    None,
+    Meshed,
+    Solved,
+}
+
+pub struct Document {
+    pub study: Study,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub meshed: Option<Meshed>,
+    pub solution: Option<Arc<Solution>>,
+    pub convergence: Vec<(usize, f64)>,
+    pub selected: Option<String>,
+    pub probe: Option<(usize, usize)>,
+    pub generation: u64,
+    pub job: Option<Job>,
+    pub error: Option<String>,
+    pub notice: String,
+    warnings: Vec<String>,
+    after_mesh: OnMesh,
+}
+
+impl Document {
+    pub fn new(study: Study, name: String, path: Option<PathBuf>, generation: u64) -> Self {
+        Self {
+            study,
+            name,
+            path,
+            generation,
+            dirty: false,
+            meshed: None,
+            solution: None,
+            convergence: Vec::new(),
+            selected: None,
+            probe: None,
+            job: None,
+            error: None,
+            notice: String::new(),
+            warnings: Vec::new(),
+            after_mesh: OnMesh::Inspect,
+        }
+    }
+
+    pub fn mesh(&self) -> Option<&Mesh> {
+        self.meshed.as_ref().map(|m| m.mesh.as_ref())
+    }
+
+    pub fn face_index(&self) -> Option<usize> {
+        self.mesh()?.face_index(self.selected.as_deref()?).ok()
+    }
+
+    pub fn pick(&mut self, hit: Pick) -> bool {
+        let Some(mesh) = self.mesh() else {
+            return false;
+        };
+        let Some(face) = mesh.faces.get(hit.face) else {
+            return false;
+        };
+        if hit.node >= mesh.nodes.len() || hit.element >= mesh.tets.len() {
+            return false;
+        }
+        self.selected = Some(face.id.clone());
+        self.probe = Some((hit.node, hit.element));
+        true
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn refresh_warnings(&mut self) {
+        self.warnings.clear();
+        let Some(data) = &self.meshed else { return };
+        self.warnings.clone_from(&data.stats.warnings);
+        let supports = self.study.constraints.iter().map(|c| &c.face);
+        let loads = self.study.loads.iter().filter_map(|load| match load {
+            Load::Force { face, .. } | Load::Pressure { face, .. } => Some(face),
+            Load::Gravity { .. } => None,
+        });
+        for id in supports.chain(loads) {
+            if data.mesh.face_index(id).is_err() {
+                self.warnings.push(format!(
+                    "Missing face {id}. Edit or delete the assignment in the model tree."
+                ));
+            }
+        }
+        if let Some(solution) = &self.solution {
+            for warning in &solution.summary.warnings {
+                if !self.warnings.contains(warning) {
+                    self.warnings.push(warning.clone());
+                }
+            }
+        }
+    }
+
+    pub fn has_face_assignments(&self) -> bool {
+        !self.study.constraints.is_empty()
+            || self
+                .study
+                .loads
+                .iter()
+                .any(|l| !matches!(l, Load::Gravity { .. }))
+    }
+
+    fn clear_solution(&mut self) {
+        self.convergence.clear();
+        if self.solution.take().is_some() {
+            self.generation += 1;
+        }
+        self.refresh_warnings();
+    }
+
+    pub fn inputs_changed(&mut self) {
+        self.dirty = true;
+        self.error = None;
+        self.notice = "Inputs changed. Solve to update results.".into();
+        self.clear_solution();
+        // Suppress even a completion already queued before this edit.
+        if let Some(job) = &self.job {
+            job.cancel();
+        }
+    }
+
+    pub fn start(&mut self, work: Work) -> Result<()> {
+        anyhow::ensure!(
+            self.job.is_none(),
+            "Wait for the current operation to finish"
+        );
+        self.job = Some(Job::spawn(work)?);
+        self.error = None;
+        self.notice.clear();
+        Ok(())
+    }
+
+    pub fn start_mesh(&mut self, next: OnMesh) -> Result<()> {
+        let (geometry, settings) = match &next {
+            OnMesh::Remesh(g, s) => (g, s),
+            _ => (&self.study.geometry, &self.study.mesh),
+        };
+        self.start(Work::Mesh(geometry.clone(), settings.clone()))?;
+        self.after_mesh = next;
+        Ok(())
+    }
+
+    pub fn solve(&mut self) -> Result<()> {
+        let Some(data) = &self.meshed else {
+            return self.start_mesh(OnMesh::Solve);
+        };
+        self.start(Work::Solve(data.mesh.clone(), Box::new(self.study.clone())))?;
+        self.clear_solution();
+        Ok(())
+    }
+
+    /// The prior document stays coherent if a replacement mesh fails or is cancelled.
+    fn install_mesh(&mut self, meshed: Meshed, next: OnMesh) -> Result<()> {
+        let auto_solve = matches!(next, OnMesh::Solve);
+        if let OnMesh::Remesh(geometry, settings) = next {
+            let block = matches!(geometry, Geometry::Block { .. });
+            let changed = geometry != self.study.geometry || settings != self.study.mesh;
+            // A Gmsh tag can be reused for a different surface, even for the same path.
+            if !block && self.has_face_assignments() {
+                self.study.constraints.clear();
+                self.study
+                    .loads
+                    .retain(|l| matches!(l, Load::Gravity { .. }));
+                self.dirty = true;
+            }
+            self.dirty |= changed;
+            self.study.geometry = geometry;
+            self.study.mesh = settings;
+        }
+        self.selected = None;
+        self.probe = None;
+        self.solution = None;
+        self.convergence.clear();
+        self.generation += 1;
+        self.meshed = Some(meshed);
+        self.refresh_warnings();
+        self.notice.clear();
+        if auto_solve {
+            self.solve()?;
+        }
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Result<Change> {
+        let Some(result) = self.job.as_ref().and_then(Job::poll) else {
+            return Ok(Change::None);
+        };
+        let job = self.job.take().unwrap();
+        let next = std::mem::replace(&mut self.after_mesh, OnMesh::Inspect);
+        match result? {
+            None => self.notice = "Cancelled".into(),
+            Some(Output::File(file, path)) => {
+                file.persist(&path)?;
+                self.notice = format!(
+                    "Exported {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            Some(Output::Mesh(data)) => {
+                self.install_mesh(data, next)?;
+                return Ok(Change::Meshed);
+            }
+            Some(Output::Solution(solution)) => {
+                self.convergence = job.history();
+                self.solution = Some(solution);
+                self.refresh_warnings();
+                self.generation += 1;
+                self.notice.clear();
+                return Ok(Change::Solved);
+            }
+        }
+        Ok(Change::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remeshing_imports_discards_face_tags_but_keeps_gravity() {
+        // The returned mesh can contain the very same IDs. Their identity is
+        // still ambiguous after an external CAD file has changed.
+        let mut study = Study::default();
+        let mesh = rattle_core::build_mesh(&study.geometry, &study.mesh).unwrap();
+        let stats = rattle_core::mesh_stats(&mesh).unwrap();
+        let gravity = Load::Gravity {
+            acceleration_m_s2: [0., 0., -9.81],
+        };
+        study.loads.extend([
+            gravity.clone(),
+            Load::Pressure {
+                face: "y+".into(),
+                mpa: 2.0,
+            },
+        ]);
+        study.geometry = Geometry::Step {
+            path: "part.step".into(),
+        };
+        let next = OnMesh::Remesh(study.geometry.clone(), study.mesh.clone());
+        let mut doc = Document::new(study, "Part".into(), None, 42);
+        doc.selected = Some("x-".into());
+        doc.probe = Some((0, 0));
+        doc.install_mesh(
+            Meshed {
+                mesh: Arc::new(mesh),
+                stats,
+            },
+            next,
+        )
+        .unwrap();
+        assert_eq!(doc.generation, 43);
+        assert!(doc.selected.is_none() && doc.probe.is_none());
+        assert!(doc.study.constraints.is_empty());
+        assert_eq!(doc.study.loads, [gravity]);
+        assert!(doc.dirty);
+    }
+}

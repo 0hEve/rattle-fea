@@ -1,6 +1,10 @@
 // Shared Rattle and Rust Tet4 arithmetic. Components are xx yy zz xy yz zx.
 // Strains use engineering shear (twice the tensor shear), stresses use physical shear.
 
+pub type V3 = [f64; 3];
+/// Components xx yy zz xy yz zx. Strains use engineering shear.
+pub type Tensor = [f64; 6];
+
 /// Lamé constants (lambda, shear modulus) for E > 0 and -1 < nu < 0.5.
 pub fn lame(young: f64, poisson: f64) -> (f64, f64) {
     let mu = young / (2.0 * (1.0 + poisson));
@@ -11,7 +15,7 @@ fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -72,6 +76,79 @@ pub fn stress(e: [f64; 6], lambda: f64, mu: f64) -> [f64; 6] {
         mu * e[4],
         mu * e[5],
     ]
+}
+
+/// Squared Frobenius norm. Each off-diagonal entry occurs twice and equals γ/2.
+pub(crate) fn strain_norm_squared(e: Tensor) -> f64 {
+    let normal = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+    let shear = e[3] * e[3] + e[4] * e[4] + e[5] * e[5];
+    normal + 0.5 * shear
+}
+
+/// Dimensionless isotropic strain for the validated material, including engineering shear.
+pub fn elastic_strain(stress: Tensor, young_mpa: f64, poisson: f64) -> Tensor {
+    let x = stress[0] / young_mpa;
+    let y = stress[1] / young_mpa;
+    let z = stress[2] / young_mpa;
+    let shear = 2.0 * (1.0 + poisson);
+    [
+        x - (poisson * y + poisson * z),
+        y - (poisson * z + poisson * x),
+        z - (poisson * x + poisson * y),
+        shear * (stress[3] / young_mpa),
+        shear * (stress[4] / young_mpa),
+        shear * (stress[5] / young_mpa),
+    ]
+}
+
+/// Principal stresses in descending order (MPa, tension positive).
+pub fn principal_stresses(stress: Tensor) -> V3 {
+    for value in stress {
+        if !value.is_finite() {
+            return [f64::NAN; 3];
+        }
+    }
+    let mut d = [stress[0], stress[1], stress[2]];
+    let mut off = [stress[3], stress[4], stress[5]];
+    // Cyclic Jacobi rotations avoid the loss of precision of a cubic formula
+    // near repeated roots. off[i] couples axes i and (i + 1) % 3.
+    for _ in 0..8 {
+        let mut rotated = false;
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            let k = (i + 2) % 3;
+            let b = off[i];
+            if b.abs() <= 0.25 * f64::EPSILON * d[i].abs().min(d[j].abs()) {
+                continue;
+            }
+            rotated = true;
+            // Scale each pivot before squaring and choose |tan(angle)| <= 1.
+            let gap = 0.5 * d[j] - 0.5 * d[i];
+            let scale = gap.abs().max(b.abs());
+            let x = gap / scale;
+            let y = b / scale;
+            let radius = (x * x + y * y).sqrt();
+            let t = y / (x + if x < 0.0 { -radius } else { radius });
+            let c = 1.0 / (1.0 + t * t).sqrt();
+            let s = t * c;
+            d[i] -= t * b;
+            d[j] += t * b;
+            off[i] = 0.0;
+            let ik = off[k];
+            let jk = off[j];
+            off[k] = c * ik - s * jk;
+            off[j] = s * ik + c * jk;
+        }
+        if !rotated {
+            break;
+        }
+    }
+    for i in [0, 1, 0] {
+        if d[i] < d[i + 1] {
+            d.swap(i, i + 1);
+        }
+    }
+    d
 }
 
 /// Equivalent stress. Scale the differences before squaring to avoid overflow

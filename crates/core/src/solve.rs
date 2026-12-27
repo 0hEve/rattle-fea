@@ -79,6 +79,12 @@ fn check_cancel(cancel: &Cancel) -> Result<()> {
     Ok(())
 }
 
+fn add_moment(total: &mut [Sum; 3], arm: V3, force: V3) {
+    for (sum, component) in total.iter_mut().zip(kernel::cross(arm, force)) {
+        sum.add(component);
+    }
+}
+
 /// Solve a constrained, homogeneous small-strain elastic solid. The input mesh
 /// must have been built from this study's geometry and mesh settings.
 pub fn solve(
@@ -141,14 +147,16 @@ pub fn solve(
 
     let mut applied_n = [Sum::default(); 3];
     let mut reaction_n = [Sum::default(); 3];
-    let mut moment = [Sum::default(); 3];
+    let mut applied_moment = [Sum::default(); 3];
+    let mut reaction_moment = [Sum::default(); 3];
+    let mut imbalance_moment = [Sum::default(); 3];
     let mut scale = 0.0;
     let mut spread: f64 = 0.0;
     let mut free_residual2 = 0.0;
     let mut work = Sum::default();
     let mut max_displacement_node = 0;
     let mut max_norm2 = 0.0;
-    let origin = mesh.nodes[0];
+    let moment_origin_mm = mesh.nodes[0];
     for (i, u) in displacement.iter().enumerate() {
         let f = forces[i];
         let mut net = [0.0; 3];
@@ -169,11 +177,12 @@ pub fn solve(
             net[a] = f[a] + reactions[i][a];
             scale += f[a].abs();
         }
-        let [x, y, z] = std::array::from_fn(|a| mesh.nodes[i][a] - origin[a]);
-        spread = spread.max(x.abs()).max(y.abs()).max(z.abs());
-        moment[0].add(y * net[2] - z * net[1]);
-        moment[1].add(z * net[0] - x * net[2]);
-        moment[2].add(x * net[1] - y * net[0]);
+        let arm = std::array::from_fn(|a| mesh.nodes[i][a] - moment_origin_mm[a]);
+        spread = spread.max(arm[0].abs()).max(arm[1].abs()).max(arm[2].abs());
+        add_moment(&mut applied_moment, arm, f);
+        add_moment(&mut reaction_moment, arm, reactions[i]);
+        // Keep the balance check independent of rounding the two large totals.
+        add_moment(&mut imbalance_moment, arm, net);
         if norm2 > max_norm2 {
             max_norm2 = norm2;
             max_displacement_node = i;
@@ -188,18 +197,27 @@ pub fn solve(
     );
     let applied_n = applied_n.map(|s| s.value);
     let reaction_n = reaction_n.map(|s| s.value);
-    let moment = moment.map(|s| s.value);
+    let applied_moment_n_mm = applied_moment.map(|s| s.value);
+    let reaction_moment_n_mm = reaction_moment.map(|s| s.value);
+    let imbalance_moment_n_mm = imbalance_moment.map(|s| s.value);
     let work = work.value;
     let imbalance_n: V3 = std::array::from_fn(|a| applied_n[a] + reaction_n[a]);
     ensure!(
         work.is_finite()
             && work > 0.0
             && max_norm2.is_finite()
-            && imbalance_n.iter().chain(&moment).all(|x| x.is_finite()),
+            && imbalance_n
+                .iter()
+                .chain(&applied_moment_n_mm)
+                .chain(&reaction_moment_n_mm)
+                .chain(&imbalance_moment_n_mm)
+                .all(|x| x.is_finite()),
         "nonphysical work or non-finite equilibrium data"
     );
     if imbalance_n.iter().any(|f| f.abs() > 1e-5 * scale)
-        || moment.iter().any(|m| m.abs() > 1e-5 * scale * spread)
+        || imbalance_moment_n_mm
+            .iter()
+            .any(|m| m.abs() > 1e-5 * scale * spread)
     {
         warnings.push(
             "Force or moment balance exceeds 1e-5 of the load scale. Tighten the solver tolerance."
@@ -214,15 +232,28 @@ pub fn solve(
         );
     }
     check_cancel(cancel)?;
-    let (stress, max_von_mises_element, max_von_mises_mpa) =
+    let (stress, (max_von_mises_element, max_von_mises_mpa), (strain_element, strain_norm2)) =
         recover(mesh, &displacement, &study.material, cancel)?;
-    if study
-        .material
-        .yield_mpa
-        .is_some_and(|yield_mpa| max_von_mises_mpa > yield_mpa)
-    {
-        warnings.push("Peak von Mises stress exceeds the material's reference yield strength. This linear analysis cannot model permanent deformation.".into());
+    if strain_norm2 > 0.05 * 0.05 {
+        warnings.push(format!(
+            "Peak strain norm {:.3}% at element {strain_element} exceeds 5%. Check the small-strain assumption.",
+            100.0 * strain_norm2.sqrt()
+        ));
     }
+    let yield_ratio = study.material.yield_mpa.and_then(|yield_mpa| {
+        if max_von_mises_mpa > yield_mpa {
+            warnings.push(format!(
+                "Peak von Mises stress exceeds reference yield strength \
+                 ({max_von_mises_mpa:?} MPa > {yield_mpa:?} MPa). Linear analysis cannot model permanent deformation."
+            ));
+        }
+        let ratio = max_von_mises_mpa / yield_mpa;
+        if !ratio.is_finite() {
+            warnings.push("Yield ratio exceeds the numeric range. Check the reference yield strength in MPa.".into());
+            return None;
+        }
+        Some(ratio)
+    });
     for warning in &mesh.warnings {
         if !warnings.contains(warning) {
             warnings.push(warning.clone());
@@ -237,9 +268,14 @@ pub fn solve(
         max_displacement_node,
         max_von_mises_mpa,
         max_von_mises_element,
+        yield_ratio,
         applied_n,
         reaction_n,
         imbalance_n,
+        moment_origin_mm,
+        applied_moment_n_mm,
+        reaction_moment_n_mm,
+        imbalance_moment_n_mm,
         strain_energy_n_mm: 0.5 * work,
         warnings,
     };
@@ -251,21 +287,33 @@ pub fn solve(
     })
 }
 
+type Peak = (usize, f64);
+
+// Equal peaks on different workers must select the same first element.
+fn larger_peak(a: Peak, b: Peak) -> Peak {
+    if b.1 > a.1 || (a.1 == b.1 && b.0 < a.0) {
+        b
+    } else {
+        a
+    }
+}
+
 fn recover(
     mesh: &Mesh,
     u: &[V3],
     material: &Material,
     cancel: &Cancel,
-) -> Result<(Vec<Tensor>, usize, f64)> {
+) -> Result<(Vec<Tensor>, Peak, Peak)> {
     let (lambda, mu) = kernel::lame(material.young_mpa, material.poisson);
     let mut stress = vec![[0.0; 6]; mesh.tets.len()];
     const CHUNK: usize = 4096;
-    let (peak, vm) = stress
+    let (peak_vm, peak_strain2) = stress
         .par_chunks_mut(CHUNK)
         .enumerate()
-        .map(|(chunk, out)| -> Result<(usize, f64)> {
+        .map(|(chunk, out)| -> Result<(Peak, Peak)> {
             check_cancel(cancel)?;
-            let mut max = (chunk * CHUNK, -1.0);
+            let mut max_vm = (chunk * CHUNK, -1.0);
+            let mut max_strain2 = (chunk * CHUNK, -1.0);
             for (offset, tensor) in out.iter_mut().enumerate() {
                 let idx = chunk * CHUNK + offset;
                 let tet = mesh.tets[idx];
@@ -275,25 +323,24 @@ fn recover(
                     "invalid volume at element {idx}"
                 );
                 let strain = kernel::strain(g, tet.map(|n| u[n as usize]));
+                let norm2 = kernel::strain_norm_squared(strain);
+                ensure!(norm2.is_finite(), "non-finite strain norm at element {idx}");
+                if norm2 > max_strain2.1 {
+                    max_strain2 = (idx, norm2);
+                }
                 *tensor = kernel::stress(strain, lambda, mu);
                 let vm = von_mises(*tensor);
                 ensure!(vm.is_finite(), "non-finite stress at element {idx}");
-                if vm > max.1 {
-                    max = (idx, vm);
+                if vm > max_vm.1 {
+                    max_vm = (idx, vm);
                 }
             }
-            Ok(max)
+            Ok((max_vm, max_strain2))
         })
         .try_reduce(
-            || (0, -1.0),
-            |a, b| {
-                Ok(if b.1 > a.1 || (a.1 == b.1 && b.0 < a.0) {
-                    b
-                } else {
-                    a
-                })
-            },
+            || ((0, -1.0), (0, -1.0)),
+            |(va, ea), (vb, eb)| Ok((larger_peak(va, vb), larger_peak(ea, eb))),
         )?;
     check_cancel(cancel)?;
-    Ok((stress, peak, vm))
+    Ok((stress, peak_vm, peak_strain2))
 }
