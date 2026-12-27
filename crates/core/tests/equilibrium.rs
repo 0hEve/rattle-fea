@@ -35,6 +35,23 @@ fn run(m: &Mesh, s: &Study) -> Solution {
 }
 
 #[test]
+fn check_the_resultant_vector_even_if_each_component_is_small() {
+    let (mut s, m) = block([120., 24., 16.], [30, 6, 4]);
+    s.loads = vec![Load::Force {
+        face: "x+".into(),
+        total_n: [100.; 3],
+    }];
+    s.solver.relative_tolerance = 1e-3;
+    let summary = run(&m, &s).summary;
+    let [x, y, z] = summary.imbalance_n;
+    assert!(x.hypot(y).hypot(z) > 1e-5 * 100. * 3f64.sqrt());
+    assert!(summary.warnings.iter().any(|w| w.contains("balance")));
+    s.solver.relative_tolerance = 1e-9;
+    let accurate = run(&m, &s).summary;
+    assert!(!accurate.warnings.iter().any(|w| w.contains("balance")));
+}
+
+#[test]
 fn tensile_bar_with_extra_load_applied_directly_on_clamp() {
     let (mut s, m) = block([100., 10., 10.], [20, 2, 2]);
     s.material.poisson = 0.;

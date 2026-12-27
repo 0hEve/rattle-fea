@@ -99,8 +99,9 @@ fn check_faces(tets: &[[u32; 4]], n: usize) -> Result<(), &'static str> {
     let m = tets.len();
     let mut head = vec![m; n];
     let mut next = Vec::with_capacity(m);
-    for i in 0..m {
-        let [a, b, c, d] = tets[i];
+    for tet in tets {
+        let i = next.len();
+        let [a, b, c, d] = *tet;
         let low = a.min(b).min(c).min(d) as usize;
         next.push(head[low]);
         head[low] = i;
