@@ -90,3 +90,28 @@ analytical values. Mesh counts and individual results may vary by build.
 These checks cover the specified means for two linear elastic problems.
 They do not establish peak stress accuracy near a clamp, accuracy on other
 geometries or safety of a design.
+
+## Optional pressurized sphere
+
+The [study](../examples/sphere/sphere.json) models one octant of a hollow
+sphere with radii 10 and 20 mm, `E = 200,000 MPa` and `ν = 0.30`. The inner
+wall carries 1 MPa pressure. The outer wall is free and each cut plane
+restrains only normal motion. The [STEP](../examples/sphere/octant.step) was
+generated from [octant.geo](../examples/sphere/octant.geo) with Gmsh 5.0.0.
+With [Gmsh installed](cad.md#install-gmsh), run from the repository root.
+
+```sh
+cargo test --release --locked -p rattle-core --test sphere -- --ignored --nocapture
+```
+
+The [test](../crates/core/tests/sphere.rs) uses the solution in
+[A. F. Bower, *Applied Mechanics of Solids*, §4.1.4](https://solidmechanics.org/Text/Chapter4_1/Chapter4_1.php).
+Each mesh must pass checks on face normals and areas, pressure resultant
+(about +78.54 N per axis), force and moment balance, and solver residual.
+
+Spacing halves from 1.6 to 0.2 mm as curvature samples double from 40 to
+320. Relative root-mean-square errors must decrease at every step and
+finish below 0.2% for nodal displacement vectors, 5% for the full symmetric
+stress tensor and 2% for von Mises stress. Both stress comparisons use
+tetrahedron volumes as weights and analytical values at the centroids.
+Each shear component appears twice in the tensor.
