@@ -25,10 +25,15 @@ pub struct Client {
 
 impl Client {
     pub fn spawn(roots: &[&Path]) -> Self {
+        Self::spawn_with(roots, |_| {})
+    }
+
+    pub fn spawn_with(roots: &[&Path], configure: impl FnOnce(&mut Command)) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rattle-mcp"));
         for root in roots {
             command.arg("--root").arg(root);
         }
+        configure(&mut command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
