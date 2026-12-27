@@ -1,8 +1,8 @@
-use rattle_core::{Face, Mesh, V3};
+use rattle_core::{Face, Mesh, Study, V3};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{results, studies::Snapshot, Failure, Result};
+use crate::{results, schema::MAX_SELECTORS, studies::Snapshot, Failure, Result};
 
 #[derive(Deserialize)]
 struct Plane {
@@ -188,6 +188,74 @@ pub fn check(mesh: &Mesh, args: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Defer only arrays containing inline selectors. All rows are already
+// schema-checked, and only concrete IDs ever reach the core Study.
+pub struct Pending(Vec<(&'static str, Value)>);
+
+impl Pending {
+    pub fn take(data: &mut Value) -> Result<Self> {
+        let mut pending = Vec::new();
+        let mut count = 0;
+        for key in ["constraints", "loads"] {
+            let selectors = inline_rows(&data[key]).count();
+            if selectors == 0 {
+                continue;
+            }
+            count += selectors;
+            if count > MAX_SELECTORS {
+                return Err(Failure::invalid(format!(
+                    "At most {MAX_SELECTORS} face selectors across constraints and loads. Use face IDs for additional rows."
+                )).with("field", key));
+            }
+            pending.push((key, data.as_object_mut().unwrap().remove(key).unwrap()));
+        }
+        Ok(Self(pending))
+    }
+
+    pub fn resolve(self, mesh: &Mesh, study: &mut Study) -> Result<()> {
+        for (key, mut rows) in self.0 {
+            for (i, row) in rows.as_array_mut().unwrap().iter_mut().enumerate() {
+                if row["face"].is_object() {
+                    row["face"]["expect_count"] = 1.into();
+                    let hit = matching(mesh, &row["face"])
+                        .map_err(|e| e.with("field", format!("{key}[{i}].face")))?;
+                    row["face"] = json!(mesh.faces[hit[0]].id);
+                }
+            }
+            match key {
+                "constraints" => study.constraints = serde_json::from_value(rows)?,
+                _ => study.loads = serde_json::from_value(rows)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn inline_rows(rows: &Value) -> impl Iterator<Item = usize> + '_ {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, row)| row["face"].is_object().then_some(i))
+}
+
+// Read the IDs from the pinned revision, including on retries and no-op edits.
+pub fn report(study: &Study, args: &Value, data: &mut Value) {
+    let mut resolved = Vec::new();
+    for key in ["constraints", "loads"] {
+        for i in inline_rows(&args[key]) {
+            let selected = match key {
+                "constraints" => json!(study.constraints[i]),
+                _ => json!(study.loads[i]),
+            };
+            resolved.push(json!({"field":format!("{key}[{i}].face"),"id":selected["face"]}));
+        }
+    }
+    if !resolved.is_empty() {
+        data["resolved_faces"] = Value::Array(resolved);
+    }
 }
 
 pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value> {

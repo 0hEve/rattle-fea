@@ -8,6 +8,7 @@ use crate::{Failure, Result};
 
 pub const PAGE_LIMIT: usize = 128;
 pub const MAX_SELECTIONS: usize = 256;
+pub const MAX_SELECTORS: usize = 16;
 pub const MAX_WAIT_MS: u64 = 1000;
 
 fn object(properties: Value, required: &[&str]) -> Value {
@@ -84,6 +85,16 @@ fn output(name: &str, required: &[&str]) -> Value {
             "warnings",
             "warnings_truncated",
         ]);
+    }
+    if matches!(name, "study_open" | "study_edit") {
+        fields["resolved_faces"] = array(
+            object(json!({"field":text(32),"id":text(128)}), &["field", "id"]),
+            1,
+            MAX_SELECTORS,
+        );
+        if name == "study_open" {
+            fields["error"]["properties"]["resolved_faces"] = fields["resolved_faces"].clone();
+        }
     }
     if matches!(name, "solve" | "job" | "study_open") {
         keys.extend([
@@ -215,18 +226,33 @@ fn definitions() -> Vec<Value> {
         "density_kg_m3":positive,"yield_mpa":nullable(positive.clone())}),
         &["name", "young_mpa", "poisson", "density_kg_m3"],
     );
+    let mut filter = json!({"id":id,"normal":vec3,"center_mm":vec3,"point_mm":vec3,
+        "plane":object(json!({"axis":choice(&["x","y","z"]),"at_mm":number}), &["axis","at_mm"]),
+        "min_area_mm2":unit,"max_area_mm2":unit});
+    // Tolerances only modify a filter. They cannot select a face on their own.
+    let required = filter
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|key| json!({"required":[key]}))
+        .collect();
+    filter["tolerance_mm"] = unit.clone();
+    filter["normal_tolerance"] = unit;
+    let mut selector = object(filter.clone(), &[]);
+    selector["anyOf"] = Value::Array(required);
+    let face = json!({"anyOf":[id,selector],"description":format!(
+        "Face ID or faces filter matching exactly one face on the resulting mesh. Up to {MAX_SELECTORS} filters across constraints and loads. See resolved_faces."
+    )});
+    filter["expect_count"] = count.clone();
     let constraint = object(
-        json!({"face":id,"lock":array(boolean.clone(),3,3)}),
+        json!({"face":face,"lock":array(boolean.clone(),3,3)}),
         &["face", "lock"],
     );
     let load = json!({"oneOf":[
-        variant("force",json!({"face":id,"total_n":vec3}),&["face","total_n"]),
-        variant("pressure",json!({"face":id,"mpa":number}),&["face","mpa"]),
+        variant("force",json!({"face":face,"total_n":vec3}),&["face","total_n"]),
+        variant("pressure",json!({"face":face,"mpa":number}),&["face","mpa"]),
         variant("gravity",json!({"acceleration_m_s2":vec3}),&["acceleration_m_s2"])
     ]});
-    let filter = json!({"id":id,"normal":vec3,"normal_tolerance":unit,"center_mm":vec3,"point_mm":vec3,
-        "plane":object(json!({"axis":choice(&["x","y","z"]),"at_mm":number}), &["axis","at_mm"]),
-        "tolerance_mm":unit,"min_area_mm2":unit,"max_area_mm2":unit,"expect_count":count});
     let setup = json!({
         "material":{"anyOf":[id,material]},"mesh":mesh,
         "solver":object(json!({"relative_tolerance":{"type":"number","minimum":1e-14,"maximum":1e-2},"max_iterations":integer(1,u32::MAX as u64)}),&[]),
@@ -247,13 +273,13 @@ fn definitions() -> Vec<Value> {
     vec![
         tool("materials", "List core material presets. Pass an exact name or a complete material in MPa, kg/m³.",
             object(json!({}),&[]), &["materials"], true),
-        tool("study_open", "Mesh one source: preset (default cantilever), geometry (STEP in file units, explicit STL scale_to_mm, or block in mm) or study_path JSON. New geometry starts without loads/supports. Set solve:true for a one-call run. Only pass request_key and wait_ms when solve:true. Handles live until closed or server exit.",
+        tool("study_open", "Mesh one source: preset (default cantilever), geometry (STEP in file units, explicit STL scale_to_mm, or block in mm) or study_path JSON. New geometry starts without loads/supports. Supply a face ID or a unique faces filter (e.g. point_mm and normal) per support or face load. Set solve:true for a one-call run. Only pass request_key and wait_ms when solve:true. Handles live until closed or server exit.",
             object(open,&[]), setup_keys,false),
         tool("study_inspect","Read the current revision, setup, mesh statistics and applied resultant. Use section to page constraints, loads, warnings, nodes, elements or facets before solving.",
             object(extend(extend(study.clone(),&page), &json!({"section":choice(&["constraints","loads","warnings","nodes","elements","facets"])})),&["study_id"]), setup_keys,true),
         tool("faces","Find face IDs by point_mm (within tolerance_mm of a reference mesh triangle), plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
             object(extend(extend(study.clone(),&page),&filter),&["study_id"]), &["study_id","revision","total","rows"],true),
-        tool("study_edit","Validate then atomically replace supplied constraints/loads and patch mesh/solver/material. lock is [x,y,z]. Force is total N per face, positive pressure acts inward in MPa. dry_run validates without committing. expect_faces checks the candidate mesh.",
+        tool("study_edit","Validate then atomically replace supplied constraints/loads and patch mesh/solver/material. Use a face ID or a unique faces filter on the candidate mesh. lock is [x,y,z]. Force is total N per face, positive pressure acts inward in MPa. dry_run validates without committing. expect_faces checks the candidate mesh.",
             object(edit,require_revision),setup_keys,false),
         tool("solve","Solve or reuse the pinned revision. Provide a request_key for safe retries. Returns job_id and state. Short wait defaults to 250 ms, 0 returns immediately. Poll job if running.",
             object(extend(study.clone(),&wait),require_revision),job_keys,false),
@@ -297,7 +323,7 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<()> {
             .ok_or_else(|| fail("missing or unsupported kind"))?;
         return check(variant, v, path);
     }
-    if let Some(variants) = s["anyOf"].as_array() {
+    if let Some(variants) = s["anyOf"].as_array().filter(|_| s.get("type").is_none()) {
         let variant = variants
             .iter()
             .find(|schema| match schema["type"].as_str() {
@@ -316,6 +342,15 @@ fn check(s: &Value, v: &Value, path: &str) -> Result<()> {
         .ok_or_else(|| fail("unsupported study property"))?;
     let valid = match ty {
         "object" if v.is_object() => {
+            // Typed objects use anyOf for presence of at least one selector field.
+            if let Some(options) = s["anyOf"].as_array() {
+                if !options
+                    .iter()
+                    .any(|o| v.get(o["required"][0].as_str().unwrap()).is_some())
+                {
+                    return Err(fail("supply at least one face filter besides tolerances"));
+                }
+            }
             for key in s["required"].as_array().unwrap() {
                 let key = key.as_str().unwrap();
                 if v.get(key).is_none() {
