@@ -400,10 +400,11 @@ mod platform {
         }
         let temp = NamedTempFile::new_in(path.parent().unwrap())?;
         let bytes = writer(temp.as_file())?;
+        // PersistError owns the staged file. Drop it before returning the I/O error.
         if overwrite {
-            temp.persist(path)?;
+            temp.persist(path).map_err(|e| e.error)?;
         } else {
-            temp.persist_noclobber(path)?;
+            temp.persist_noclobber(path).map_err(|e| e.error)?;
         }
         Ok(bytes)
     }
