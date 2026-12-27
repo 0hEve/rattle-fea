@@ -80,6 +80,8 @@ jobs:
         run: |
           python -I tools/test_install_gmsh.py
           installation=$(python -I tools/install-gmsh.py)
+          # Git Bash strips the LF but can leave the CR from Windows Python.
+          installation=${installation%$'\r'}
           echo "$installation"
           # Use the verified executable even if another Gmsh is on PATH.
           printf 'RATTLE_GMSH=%s\n' "${installation#* at }" >> "$GITHUB_ENV"
