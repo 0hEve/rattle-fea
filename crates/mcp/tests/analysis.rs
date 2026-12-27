@@ -49,6 +49,116 @@ fn axial(c: &mut Client) -> Value {
 }
 
 #[test]
+fn principal_stress_and_strain_keep_the_load_sign_and_the_solved_material() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let pull = axial(&mut c);
+    let study = &pull["study_id"];
+    c.ok(
+        "study_edit",
+        json!({"study_id":study,"expected_revision":1,
+            "material":{"name":"Softer bar","young_mpa":100000,"poisson":0,
+                        "density_kg_m3":7850,"yield_mpa":20},
+            "loads":[{"kind":"pressure","face":"x+","mpa":10}]}),
+    );
+    let run = c.ok("solve", json!({"study_id":study,"expected_revision":2}));
+    let push = finish(&mut c, run);
+    assert!(pull["summary"]["yield_ratio"].is_null());
+    close(&push["summary"]["yield_ratio"], 0.5, 1e-6);
+    // Both uniaxial cases have a repeated zero principal stress. Query the
+    // first job after changing E to catch accidental use of the live study.
+    for (job, principal, strain) in [
+        (&pull["job_id"], [10., 0., 0.], 0.00005),
+        (&push["job_id"], [0., 0., -10.], -0.0001),
+    ] {
+        let query = json!({"job_id":job,"table":"elements","face":"x+"});
+        let first = c.ok("results", query.clone());
+        assert_eq!(first["total"], 8);
+        assert_eq!(first["next_offset"], 6);
+        assert!(first.to_string().len() < 4096);
+        let mut next = query;
+        next["offset"] = first["next_offset"].clone();
+        let last = c.ok("results", next);
+        assert!(last["next_offset"].is_null());
+        let rows: Vec<_> = [&first, &last]
+            .into_iter()
+            .flat_map(|p| p["rows"].as_array().unwrap())
+            .collect();
+        assert_eq!(rows.len(), 8);
+        assert!(rows
+            .windows(2)
+            .all(|w| w[0]["id"].as_u64() < w[1]["id"].as_u64()));
+        for row in &rows {
+            for (i, value) in principal.into_iter().enumerate() {
+                close(&row["principal_mpa"][i], value, 1e-5);
+            }
+            close(&row["engineering_strain"]["xx"], strain, 1e-10);
+        }
+        for (field, expected, tolerance) in [
+            ("principal_max_mpa", principal[0], 1e-5),
+            ("principal_mid_mpa", principal[1], 1e-5),
+            ("principal_min_mpa", principal[2], 1e-5),
+            ("strain_xx", strain, 1e-10),
+        ] {
+            let probe = c.ok("probe", json!({"job_id":job,"field":field,"face":"x+"}));
+            assert_eq!(probe["table"], "elements");
+            assert_eq!(probe["count"], 8);
+            for point in [&probe["min"], &probe["max"]] {
+                close(&point["value"], expected, tolerance);
+                let row = rows.iter().find(|r| r["id"] == point["id"]).unwrap();
+                assert_eq!(point["xyz_mm"], row["centroid_mm"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn engineering_shear_probes_use_gamma_and_preserve_component_order() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    // A transverse end load gives nonuniform stress. For this material
+    // E = 100000 MPa and G = 40000 MPa, so engineering shear is tau / 40000.
+    let run = c.ok(
+        "study_open",
+        json!({"preset":"cantilever","solve":true,
+        "material":{"name":"Reference","young_mpa":100000,"poisson":0.25,"density_kg_m3":7850}}),
+    );
+    let job = finish(&mut c, run);
+    let id = &job["job_id"];
+    for (field, component) in [
+        ("strain_xx", "xx"),
+        ("strain_yy", "yy"),
+        ("strain_zz", "zz"),
+        ("gamma_xy", "xy"),
+        ("gamma_yz", "yz"),
+        ("gamma_zx", "zx"),
+    ] {
+        let probe = c.ok("probe", json!({"job_id":id,"field":field}));
+        assert_eq!(probe["count"], job["summary"]["elements"]);
+        for point in [&probe["min"], &probe["max"]] {
+            let page = c.ok(
+                "results",
+                json!({"job_id":id,"table":"elements","ids":[point["id"]]}),
+            );
+            let row = &page["rows"][0];
+            assert_eq!(point["value"], row["engineering_strain"][component]);
+            let s = &row["stress_mpa"];
+            let stress = s[component].as_f64().unwrap();
+            let expected = if field.starts_with("gamma") {
+                stress / 40000.
+            } else {
+                let trace = ["xx", "yy", "zz"]
+                    .map(|k| s[k].as_f64().unwrap())
+                    .iter()
+                    .sum::<f64>();
+                (1.25 * stress - 0.25 * trace) / 100000.
+            };
+            close(&point["value"], expected, 1e-15);
+        }
+    }
+}
+
+#[test]
 fn one_call_study_solve_retry_and_immutable_revision_results() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
@@ -489,10 +599,16 @@ fn million_node_solution_can_be_queried_at_both_ends_without_bulk_output() {
     assert_eq!(status["state"], "succeeded");
     assert!(status.to_string().len() < 4096);
     let id = &status["job_id"];
-    for (table, total) in [("nodes", 1_000_000), ("elements", 5_821_794)] {
+    let face = c.ok(
+        "probe",
+        json!({"job_id":id,"field":"principal_max_mpa","face":"x+"}),
+    );
+    assert_eq!(face["count"], 2 * 99 * 99);
+    close(&face["max"]["value"], 10., 1e-5);
+    for (table, total, page_size) in [("nodes", 1_000_000, 8), ("elements", 5_821_794, 6)] {
         let first = c.ok("results", json!({"job_id":id,"table":table}));
         assert_eq!(first["total"], total);
-        assert_eq!(first["next_offset"], 8);
+        assert_eq!(first["next_offset"], page_size);
         assert!(first.to_string().len() < 4096);
         let last = c.ok(
             "results",
@@ -506,6 +622,8 @@ fn million_node_solution_can_be_queried_at_both_ends_without_bulk_output() {
             close(&row["displacement_mm"][0], 0.005, 5e-9);
         } else {
             close(&row["stress_mpa"]["xx"], 10., 1e-5);
+            close(&row["principal_mpa"][0], 10., 1e-5);
+            close(&row["engineering_strain"]["xx"], 0.00005, 5e-11);
         }
     }
 }
