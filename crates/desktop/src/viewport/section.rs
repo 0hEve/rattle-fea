@@ -67,6 +67,17 @@ impl Inspector {
     }
 }
 
+// A nominally symmetric CAD part can have bounds differing by a few ulps.
+// Prefer its exact symmetry plane on open. Never round a user-entered plane.
+fn middle(lo: f64, hi: f64) -> f64 {
+    let mid = lo.midpoint(hi);
+    if mid.abs() < (hi - lo) * 8. * f64::EPSILON {
+        0.
+    } else {
+        mid
+    }
+}
+
 impl State {
     fn new(scene: &Scene<'_>) -> Self {
         let mut lo = [f64::INFINITY; 3];
@@ -82,7 +93,7 @@ impl State {
             lo,
             hi,
             axis: Axis::Z,
-            at: lo[2].midpoint(hi[2]),
+            at: middle(lo[2], hi[2]),
             cached: None,
         }
     }
@@ -96,12 +107,13 @@ impl State {
             }
             let k = self.axis.index();
             if before.0 != self.axis {
-                self.at = self.lo[k].midpoint(self.hi[k]);
+                self.at = middle(self.lo[k], self.hi[k]);
             }
             ui.spacing_mut().slider_width = (ui.available_width() - 115.).max(60.);
             ui.add(
                 egui::Slider::new(&mut self.at, self.lo[k]..=self.hi[k])
                     .suffix(" mm")
+                    .trailing_fill(true)
                     .min_decimals(2)
                     .custom_parser(|text| {
                         text.trim()
@@ -120,28 +132,9 @@ impl State {
         }
         let axis = self.axis;
         let at = self.at;
-        let result = self.cached.get_or_insert_with(|| {
-            let mut samples = Samples::new(self.lo, self.hi, axis);
-            let section = cut(
-                scene.mesh,
-                scene.solution.map(|s| s.stress.as_slice()),
-                axis,
-                at,
-                |t| {
-                    samples.paint(t);
-                },
-            )?;
-            let peak = section.stress.as_ref().map(|s| s.max.von_mises_mpa);
-            let image = samples.image(scene.solution, peak);
-            let texture = ui
-                .ctx()
-                .load_texture("volume section", image, TextureOptions::NEAREST);
-            Ok(Display {
-                section,
-                samples,
-                texture,
-            })
-        });
+        let result = self
+            .cached
+            .get_or_insert_with(|| Display::new(ui.ctx(), scene, axis, at));
         match result {
             Ok(display) => display.show(ui, scene.solution, axis, at),
             Err(error) => {
@@ -164,7 +157,12 @@ struct Samples {
 
 impl Samples {
     fn new(lo: V3, hi: V3, axis: Axis) -> Self {
-        let [u, v] = axis.in_plane();
+        // Match the workbench's Right, Front and Top orientations.
+        let [u, v] = match axis {
+            Axis::X => [1, 2],
+            Axis::Y => [0, 2],
+            Axis::Z => [0, 1],
+        };
         let extent = [hi[u] - lo[u], hi[v] - lo[v]];
         let span = extent[0].max(extent[1]);
         let size = extent.map(|s| ((1024. * (s / span)).round() as usize).max(1));
@@ -256,10 +254,54 @@ impl Samples {
 }
 
 impl Display {
+    fn new(ctx: &Context, scene: &Scene<'_>, axis: Axis, at: f64) -> anyhow::Result<Self> {
+        // Fit to the cut itself. Stage only actual intersections up to a fixed
+        // budget. For exceptionally large cuts replay geometry once instead
+        // of retaining millions of triangles, then cache the image and picks.
+        const LIMIT: usize = 1 << 17;
+        let mut triangles = Vec::new();
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let section = cut(
+            scene.mesh,
+            scene.solution.map(|s| s.stress.as_slice()),
+            axis,
+            at,
+            |t| {
+                for p in t.vertices_mm {
+                    for d in 0..3 {
+                        lo[d] = lo[d].min(p[d]);
+                        hi[d] = hi[d].max(p[d]);
+                    }
+                }
+                if triangles.len() < LIMIT {
+                    triangles.push(t);
+                }
+            },
+        )?;
+        let mut samples = Samples::new(lo, hi, axis);
+        if triangles.len() == section.triangle_count {
+            for t in triangles {
+                samples.paint(t);
+            }
+        } else {
+            drop(triangles);
+            cut(scene.mesh, None, axis, at, |t| samples.paint(t))?;
+        }
+        let peak = section.stress.as_ref().map(|s| s.max.von_mises_mpa);
+        let image = samples.image(scene.solution, peak);
+        let texture = ctx.load_texture("volume section", image, TextureOptions::NEAREST);
+        Ok(Display {
+            section,
+            samples,
+            texture,
+        })
+    }
+
     fn show(&self, ui: &mut Ui, solution: Option<&Solution>, axis: Axis, at: f64) {
         let summary = &self.section;
         ui.horizontal(|ui| {
-            ui.strong(format!("{} mm²", number(summary.area_mm2)));
+            ui.strong(format!("Area  {} mm²", number(summary.area_mm2)));
             ui.label(format!("·  {} elements", summary.element_count));
             ui.weak("·  Undeformed");
         });
@@ -272,7 +314,8 @@ impl Display {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 5., Color32::from_rgb(240, 244, 249));
         let available = rect.shrink2(vec2(48., 14.));
-        let shape = self.texture.size_vec2();
+        let extent = self.samples.step.map(f64::abs);
+        let shape = vec2(1., (extent[1] / extent[0]) as f32) * self.texture.size_vec2();
         let scale = (available.width() / shape.x).min(available.height() / shape.y);
         let image = Rect::from_center_size(rect.center(), shape * scale);
         p.image(
@@ -367,3 +410,6 @@ impl Display {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

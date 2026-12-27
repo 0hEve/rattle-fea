@@ -28,7 +28,11 @@ fn compact_section_uses_the_solved_revision_and_resolvable_extrema() {
     );
     let job = &run["job_id"];
     let study = &run["study_id"];
-    assert_eq!(run["state"], "succeeded");
+    let mut status = run.clone();
+    while status["state"] == "running" {
+        status = c.ok("job", json!({"job_id":job,"wait_ms":1000}));
+    }
+    assert_eq!(status["state"], "succeeded");
     let edit = c.ok(
         "study_edit",
         json!({"study_id":study,"expected_revision":1,"mesh":{"divisions":[1,1,1]}}),

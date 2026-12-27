@@ -72,6 +72,12 @@ fn shared_face_uses_the_positive_side_once_and_reverses_at_the_upper_bound() -> 
         assert_eq!(data.resultant_n, [9. * (cell + 1) as f64, 0., 0.]);
         assert_eq!(data.min.element_id, data.max.element_id);
     }
+    // A real, thin slice must not get snapped across a discontinuity.
+    for (x, expected) in [(1.0_f64.next_down(), 1.), (1.0_f64.next_up(), 2.)] {
+        let s = cut(&mesh, Some(&stress), Axis::X, x, |_| {})?;
+        close(s.area_mm2, 9., 1e-12);
+        assert_eq!(s.stress.unwrap().mean_von_mises_mpa, expected);
+    }
     Ok(())
 }
 
@@ -144,6 +150,22 @@ fn vertex_and_edge_contacts_do_not_create_spurious_results() -> Result<()> {
     assert!(cut_x(f64::NAN).is_err());
     assert!(cut(&mesh, Some(&[]), Axis::X, 0.5, |_| {}).is_err());
     assert!(cut(&mesh, Some(&[[f64::NAN; 6]]), Axis::X, 0.5, |_| {}).is_err());
+    // At x=1 the quadrilateral collapses onto a triangle through vertex 1.
+    // At x=2 just an edge remains. The node permutation changes the diagonal.
+    for tet in [[0, 1, 2, 3], [1, 0, 3, 2], [2, 1, 3, 0]] {
+        let skew = Mesh {
+            nodes: vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 1.], [2., 0., 0.]],
+            tets: vec![tet],
+            ..Default::default()
+        };
+        for (x, area, triangles) in [(1., 0.25, 1), (1.5, 0.3125, 2)] {
+            let s = cut(&skew, None, Axis::X, x, |t| assert!(t.area_mm2 > 0.))?;
+            assert_eq!(s.area_mm2, area);
+            assert_eq!(s.triangle_count, triangles);
+            assert_eq!(s.element_count, 1);
+        }
+        assert!(cut(&skew, None, Axis::X, 2., |_| panic!("edge emitted")).is_err());
+    }
     Ok(())
 }
 
