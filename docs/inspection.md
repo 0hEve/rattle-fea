@@ -3,6 +3,25 @@
 Read `solution.summary` first. Check the residual, warnings and both equilibrium
 balances. All vectors use global X, Y, Z axes. Node and element IDs start at zero.
 
+## Desktop and MCP
+
+In the [desktop](desktop.md), open **Summary** and expand **Yield and moment
+balance** below the force table. The origin is in mm and the moments are in
+N·mm. Choose **Max principal** or **Min principal** above the viewport to see
+the largest or smallest signed stress in each tetrahedron. Click the surface
+and scroll to **Surface probe** for all three principal stresses and the six
+stress and strain components of the adjacent element.
+
+With [MCP](mcp.md#inspect-numbers-and-export), use `probe` with
+`{"job_id":"JOB","field":"principal_min_mpa"}` and pass the returned `min.id`
+to `results` in the `elements` table. Each row gives `principal_mpa` in
+descending order and `engineering_strain` by component. Strain uses the
+material from that job, even if the study has since changed.
+
+For the `axial_bar` preset, expect principal stresses near [10, 0, 0] MPa and
+XX strain near 0.00005 mm/mm. Replacing the tensile load with 10 MPa of
+inward pressure on `x+` gives [0, 0, −10] MPa and −0.00005 mm/mm.
+
 ## Forces and moments
 
 `applied_n` includes loads on supports. `reaction_n` sums support reactions.

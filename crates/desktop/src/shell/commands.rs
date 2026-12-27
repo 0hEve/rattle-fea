@@ -1,9 +1,11 @@
 use super::*;
 use jobs::Export;
 
-const FIELDS: [(Field, &str); 12] = [
+const FIELDS: [(Field, &str); 14] = [
     (Field::Solid, "Solid"),
     (Field::VonMises, "von Mises · MPa"),
+    (Field::PrincipalMax, "Max principal · MPa"),
+    (Field::PrincipalMin, "Min principal · MPa"),
     (Field::Displacement, "Displacement · mm"),
     (Field::Ux, "X displacement · mm"),
     (Field::Uy, "Y displacement · mm"),
@@ -336,6 +338,7 @@ impl Desktop {
                     .truncate()
                     .selected_text(if solved { name } else { "Solid" })
                     .show_ui(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         for (field, label) in FIELDS {
                             ui.selectable_value(&mut self.display.field, field, label);
                         }

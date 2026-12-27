@@ -8,6 +8,8 @@ use super::Pick;
 pub enum Field {
     Solid,
     VonMises,
+    PrincipalMax,
+    PrincipalMin,
     Displacement,
     Ux,
     Uy,
@@ -25,6 +27,8 @@ impl Field {
         match self {
             Self::Solid => "Solid",
             Self::VonMises => "von Mises",
+            Self::PrincipalMax => "Max principal",
+            Self::PrincipalMin => "Min principal",
             Self::Displacement => "Displacement",
             Self::Ux => "Displacement X",
             Self::Uy => "Displacement Y",
@@ -71,6 +75,8 @@ impl Field {
     fn stress(self, s: Tensor) -> f64 {
         match self {
             Self::VonMises => rattle_core::von_mises(s),
+            Self::PrincipalMax => rattle_core::principal_stresses(s)[0],
+            Self::PrincipalMin => rattle_core::principal_stresses(s)[2],
             Self::Sxx => s[0],
             Self::Syy => s[1],
             Self::Szz => s[2],
@@ -371,6 +377,25 @@ mod tests {
             u
         );
         assert_eq!(Field::Displacement.displacement(u), 5.);
+    }
+
+    #[test]
+    fn principal_fields_use_signed_element_extrema_including_repeated_roots() {
+        let stress = [
+            [-8., -8., -8., 0., 0., 0.],
+            [0., 0., 0., -12., 0., 0.],
+            [5., 5., 5., 0., 0., 0.],
+        ];
+        for (field, values) in [
+            (Field::PrincipalMax, [-8., 12., 5.]),
+            (Field::PrincipalMin, [-8., -12., 5.]),
+        ] {
+            assert!(!field.nodal());
+            assert_eq!(stress.map(|s| field.stress(s)), values);
+            let plot = Plot::new(field, &[], &stress);
+            assert_eq!(plot.palette, SIGNED);
+            assert_eq!((plot.low, plot.high), (-12., 12.));
+        }
     }
 
     #[test]

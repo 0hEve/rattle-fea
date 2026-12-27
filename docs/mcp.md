@@ -65,8 +65,8 @@ opaque references. The example IDs below are placeholders.
 
 If `state` is `running`, call `job` with `{"request_key":"bar-1","wait_ms":500}`
 until it finishes. On success, `summary` includes the backend, solve time,
-iterations, relative residual and tolerance, applied and reaction resultants,
-imbalance, strain energy, displacement and von Mises peaks, their IDs and
+iterations, relative residual and tolerance, [force and moment balances](inspection.md),
+yield ratio, strain energy, displacement and von Mises peaks, their IDs and
 undeformed locations, and the signed vector or tensor there. Use `probe` for
 a face check or `results` for individual records.
 
@@ -216,6 +216,9 @@ ID. Face queries use distinct boundary nodes or adjacent tetrahedra.
 | `displacement_mm`, `ux_mm`, `uy_mm`, `uz_mm` | Magnitude or signed nodal displacement |
 | `reaction_n`, `rx_n`, `ry_n`, `rz_n` | Magnitude or signed reaction at restrained nodes, plus vector sum `resultant_n` |
 | `von_mises_mpa`, `xx_mpa`, `yy_mpa`, `zz_mpa`, `xy_mpa`, `yz_mpa`, `zx_mpa` | Raw constant stress in each tetrahedron, located at its centroid |
+| `principal_max_mpa`, `principal_mid_mpa`, `principal_min_mpa` | Largest, middle or smallest principal stress per element in MPa, tension positive |
+| `strain_xx`, `strain_yy`, `strain_zz` | Signed normal strain per element, dimensionless (mm/mm) |
+| `gamma_xy`, `gamma_yz`, `gamma_zx` | Engineering shear strain per element, dimensionless (γxy = 2εxy) |
 
 Use `results` with `{"job_id":"JOB","table":"elements","offset":0,"limit":8}`
 or request exact IDs with `{"job_id":"JOB","table":"nodes","ids":[0,1,7]}`.
@@ -225,14 +228,15 @@ restricts membership. IDs outside the selected table or face are rejected.
 | Table | Contents |
 | --- | --- |
 | `nodes` | Reference coordinates, fixed axes, applied forces, signed displacement, magnitude and reaction |
-| `elements` | Four node IDs, centroid, six named stress components and von Mises stress |
+| `elements` | Four node IDs, centroid, `stress_mpa`, `von_mises_mpa`, `principal_mpa` [max, middle, min] and `engineering_strain` with the same six component names as stress |
 | `reactions` | Node records with at least one restrained axis |
 | `facets` | Exterior triangle node IDs, face ID and owner element ID |
 | `warnings` | Job warnings, each capped at 4 KiB with a truncation flag |
 
 All pages return `total`, `offset`, `rows` and `next_offset`. Repeat the
-same query with `offset` set to `next_offset` until it is null. Default 8
-rows, maximum 128. A 24 KiB row budget can shorten any page. The structured
+same query with `offset` set to `next_offset` until it is null. Solved element
+pages default to 6 rows, other pages to 8. The maximum is 128 rows.
+A 24 KiB row budget can shorten any page. The structured
 tool response limit is 32 KiB. Summary warning samples include up to three
 entries of 160 UTF-8 bytes with a count and truncation flag.
 
