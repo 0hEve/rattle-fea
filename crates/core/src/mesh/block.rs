@@ -36,11 +36,14 @@ pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
         .iter()
         .try_fold(1usize, |n, d| n.checked_mul(d.checked_add(1)?))
         .context("block node count overflow. Use fewer divisions or a larger mesh size")?;
-    ensure!(
-        count <= settings.max_nodes,
-        "block requires {count} nodes, exceeding the {} node limit. Use fewer divisions or a larger mesh size",
-        settings.max_nodes
-    );
+    if count > settings.max_nodes {
+        return Err(super::NodeLimit {
+            stage: "block",
+            max_nodes: settings.max_nodes,
+            observed_nodes: Some(count),
+        }
+        .into());
+    }
     let [nx, ny, nz] = divisions;
     let step: V3 = std::array::from_fn(|i| size[i] / divisions[i] as f64);
     let volume: f64 = size.iter().product();
