@@ -9,6 +9,8 @@ use std::sync::atomic::Ordering;
 #[path = "grid/math.rt"]
 mod math;
 mod multigrid;
+#[path = "grid/standalone.rt"]
+pub(crate) mod standalone;
 use multigrid::Cycle;
 
 type Block = [V3; 3];

@@ -69,7 +69,25 @@ fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyh
 #[test]
 fn standalone_cantilever_checks_element_forces_and_charges_the_last_step() -> anyhow::Result<()> {
     let (mesh, study) = model(14, 1.25e-10, 500)?;
-    let boundary = prepare(&mesh, &study)?;
+    check_standalone(&mesh, &study)
+}
+
+#[test]
+fn standalone_block_bending_checks_stress_and_iteration_limit() -> anyhow::Result<()> {
+    // Too large for the standalone edge graph. Jacobi alone would need
+    // hundreds of steps, so this also exercises dispatch to the V-cycle.
+    let mut study = Study {
+        geometry: Geometry::Block { size_mm: [100.; 3] },
+        ..Default::default()
+    };
+    study.mesh.divisions = Some([46; 3]);
+    study.solver.max_iterations = 35;
+    let mesh = build_mesh(&study.geometry, &study.mesh)?;
+    check_standalone(&mesh, &study)
+}
+
+fn check_standalone(mesh: &Mesh, study: &Study) -> anyhow::Result<()> {
+    let boundary = prepare(mesh, study)?;
     let problem = serial::Problem {
         nodes: &mesh.nodes,
         tets: &mesh.tets,
@@ -88,10 +106,21 @@ fn standalone_cantilever_checks_element_forces_and_charges_the_last_step() -> an
         .unwrap();
     assert_eq!(status, 0, "residual {relative:e} after {used} steps");
     assert!(used > 1 && used <= limit && relative <= tol);
-    let independent = common::field_residual(&mesh, &study, &x, &stress)?;
+    let independent = common::field_residual(mesh, study, &x, &stress)?;
     assert!(independent <= tol && (relative - independent).abs() < 1e-20);
-    assert!((reactions.iter().map(|r| r[1]).sum::<f64>() - 5.).abs() < 1e-6);
+    for a in 0..3 {
+        let total: f64 = reactions
+            .iter()
+            .zip(&boundary.forces)
+            .map(|(r, f)| r[a] + f[a])
+            .sum();
+        assert!(total.abs() < 1e-6, "unbalanced force {total:e} on axis {a}");
+    }
 
+    let last = problem
+        .solve(&mut x, &mut reactions, &mut stress, tol, used)
+        .unwrap();
+    assert_eq!(last, (used, relative, 0));
     let (steps, residual, status) = problem
         .solve(&mut x, &mut reactions, &mut stress, tol, used - 1)
         .unwrap();

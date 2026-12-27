@@ -349,7 +349,14 @@ impl Problem<'_> {
         // Check the candidate against the original element forces, regardless
         // of roundoff in the assembled blocks. PCG starts from x, returns
         // immediately on convergence and can use only the remaining budget.
-        let used = crate::serial_edges::iterate(self, lambda, mu, reactions, x, rtol, max_iter);
+        let used =
+            match crate::serial_edges::iterate(self, lambda, mu, reactions, x, rtol, max_iter) {
+                Some(steps) => steps,
+                None => {
+                    crate::grid::standalone::iterate(self, lambda, mu, reactions, x, rtol, max_iter)
+                        .unwrap_or(0)
+                }
+            };
         let (more, relative, status) = pcg::pcg(&matrix, reactions, x, rtol, max_iter - used);
         let result = (used + more, relative, status);
         if has_prescribed {
