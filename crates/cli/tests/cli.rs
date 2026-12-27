@@ -122,6 +122,24 @@ fn output_conflicts_and_bad_inputs_fail_before_meshing_with_no_files_left_behind
         "output directory",
     );
     failure(
+        run(
+            dir,
+            &[
+                "solve",
+                "study.json",
+                "--vtu",
+                "a.vtu",
+                "--vtu-binary",
+                "./a.vtu",
+            ],
+        ),
+        "duplicate",
+    );
+    failure(
+        run(dir, &["solve", "study.json", "--vtu-binary", "study.json"]),
+        "overwrite",
+    );
+    failure(
         run(dir, &["inspect", "study.json", "--limit", "101"]),
         "invalid value",
     );
@@ -369,6 +387,8 @@ fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
             "result.json",
             "--vtu",
             "result.vtu",
+            "--vtu-binary",
+            "binary.vtu",
             "--nodes-csv",
             "nodes.csv",
             "--elements-csv",
@@ -388,6 +408,10 @@ fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
     assert!(fs::read_to_string(dir.join("result.vtu"))
         .unwrap()
         .contains(r#"NumberOfPoints="1025" NumberOfCells="3840""#));
+    let binary = fs::read(dir.join("binary.vtu")).unwrap();
+    let marker = b"<AppendedData encoding=\"raw\">\n_";
+    assert!(binary.windows(marker.len()).any(|w| w == marker));
+    assert!(binary.ends_with(b"</AppendedData>\n</VTKFile>\n"));
     assert_eq!(
         fs::read_to_string(dir.join("nodes.csv"))
             .unwrap()

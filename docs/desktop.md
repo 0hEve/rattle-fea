@@ -140,8 +140,9 @@ interrupted export leaves the previous file intact.
 
 **Export** writes [node CSV, element CSV or ParaView VTU](cli.md#read-and-export-a-solution)
 from the current solution. The CSV files contain the full nodal and elemental
-fields. VTU includes the undeformed volume mesh, displacement vectors, reactions
-and stress tensors.
+fields. Choose **Volume mesh** for ASCII VTU or **Binary volume mesh** for
+faster export to ParaView. Both `.vtu` files contain the same undeformed mesh,
+displacements, reactions, full stress tensors, von Mises stress and IDs.
 
 ## Check the workflows
 

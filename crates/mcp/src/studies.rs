@@ -437,8 +437,12 @@ impl Server {
             {
                 return Err(Failure::invalid("Result exports require job_id only"));
             }
-            files::extension(&path, if format == "vtu" { &["vtu"] } else { &["csv"] })
-                .map_err(Failure::file)?;
+            let extension = match format {
+                "vtu" | "vtu_binary" => "vtu",
+                "nodes_csv" | "elements_csv" => "csv",
+                _ => return Err(Failure::invalid("Unknown export format")),
+            };
+            files::extension(&path, &[extension]).map_err(Failure::file)?;
             let job = self.jobs.get(args)?;
             let solution = job.solution()?;
             job.identify(&mut output);
@@ -446,6 +450,7 @@ impl Server {
             self.workspace.write(&path, overwrite, |writer| {
                 match format {
                     "vtu" => core::write_vtu(writer, mesh, &solution)?,
+                    "vtu_binary" => core::write_vtu_binary(writer, mesh, &solution)?,
                     "nodes_csv" => core::write_nodes_csv(writer, mesh, &solution)?,
                     _ => core::write_elements_csv(writer, mesh, &solution)?,
                 }
