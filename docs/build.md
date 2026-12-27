@@ -15,6 +15,8 @@ doesn't publish GitHub releases.
 Extract the whole archive and read `GETTING_STARTED.txt`. The versioned folder
 also contains the `rattle` command and the `rattle-mcp` server (`.exe` on
 Windows), the standalone `install-gmsh.py` script and compact example studies.
+Every archive includes `THIRD-PARTY-NOTICES.txt` for the Rust dependencies
+and egui's bundled Hack, Noto Emoji, Ubuntu Light and emoji-icon-font.
 Keep the `examples/` layout intact. The [CLI](cli.md) resolves CAD paths
 relative to the study file. To try the block without Gmsh, run
 `./rattle solve examples/bar.json` in the extracted folder. In PowerShell,
@@ -130,6 +132,23 @@ SDK and includes a 512 px PNG for a Linux launcher. It normalizes archive
 metadata, extracts the archive and compares each file with its staged copy.
 On macOS it also checks the extracted plist and signature. Native SDK and
 linker versions can still affect binary contents.
+
+### Dependency notices
+
+The [notice generator](../packaging/dependency_notices.py) matches Cargo's
+release build output to locked metadata for the native target. It includes
+build dependencies and procedural macros. Each crate version appears once
+across the three programs, and identical texts share a number. The generator
+reads the registry sources Cargo fetched, including the four font notices.
+For crates that omit upstream files, it uses version-specific entries and
+[bundled texts](../packaging/notices/). Review those entries when updating
+dependencies. A missing license text stops packaging.
+
+Run `python packaging/test_notices.py` in the packaging environment to test
+the generator. To package offline, install the pinned Python wheel and run
+`cargo fetch --locked` first. Then set `CARGO_NET_OFFLINE=true` in your shell
+and run `python packaging/package.py`. The optional standalone compiler and
+Gmsh have separate setup steps below.
 
 ## Optional standalone Rattle solver
 
