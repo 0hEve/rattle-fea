@@ -21,6 +21,10 @@ impl pcg::Operator for Driver<'_> {
         self.system.precondition(r, z);
     }
 
+    fn refine(&self, x: &mut [V3], r: &mut [V3]) -> pcg::Refinement {
+        self.system.refine(x, r, self.cancel)
+    }
+
     fn progress(&self, iteration: usize, relative: f64) -> bool {
         (self.notify)(iteration, relative);
         !self.cancel.load(Ordering::Relaxed)

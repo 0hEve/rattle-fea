@@ -1,3 +1,13 @@
+/// An optional trial on copies of the displacement and true residual.
+pub enum Refinement {
+    /// Continue with the usual PCG restart.
+    Unsupported,
+    /// Discard a partial trial without counting an iteration.
+    Cancelled,
+    /// Count one iteration and check the candidate with the original operator.
+    Candidate,
+}
+
 /// Symmetric positive definite system restricted to the free components.
 /// Both operators overwrite their output, including zeros on locked components.
 pub trait Operator {
@@ -5,6 +15,11 @@ pub trait Operator {
     fn precondition(&self, r: &[[f64; 3]], z: &mut [[f64; 3]]);
     /// Report the initial residual and each completed iteration. False cancels.
     fn progress(&self, iteration: usize, relative: f64) -> bool;
+
+    /// Keep locked components zero. PCG verifies the candidate independently.
+    fn refine(&self, _x: &mut [[f64; 3]], _r: &mut [[f64; 3]]) -> Refinement {
+        Refinement::Unsupported
+    }
 
     // Native adapters can run the same kernels on disjoint chunks in parallel.
     fn dot(&self, a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
@@ -175,6 +190,8 @@ pub fn pcg<O: Operator>(
     let mut iteration = 0;
     let mut rho = 0.0;
     let mut fresh = true;
+    let mut previous_check = f64::INFINITY;
+    let mut tried_refinement = false;
     let status = loop {
         if !relative.is_finite() {
             break 2;
@@ -187,6 +204,32 @@ pub fn pcg<O: Operator>(
         }
         if iteration == max_iter {
             break 1;
+        }
+
+        // After a restart, two failed true checks with no improvement near
+        // the target can signal rounding of x. Try at most one extra step.
+        // The old direction and A p are dead here, so no extra vectors.
+        if fresh && iteration > 0 && !tried_refinement {
+            if relative >= previous_check && relative <= 2.0 * rtol {
+                tried_refinement = true;
+                p.copy_from_slice(x);
+                work.copy_from_slice(&r);
+                match op.refine(&mut p, &mut work) {
+                    Refinement::Unsupported => {}
+                    Refinement::Cancelled => break 3,
+                    Refinement::Candidate => {
+                        let trial = residual(op, rhs, &p, &mut work, rhs_norm);
+                        if trial < relative {
+                            x.copy_from_slice(&p);
+                            r.copy_from_slice(&work);
+                            relative = trial;
+                        }
+                        iteration += 1;
+                        continue;
+                    }
+                }
+            }
+            previous_check = relative;
         }
 
         op.precondition(&r, &mut work);

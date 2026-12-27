@@ -4,6 +4,68 @@ pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn free(mut v: [f64; 3], fixed: [bool; 3]) -> [f64; 3] {
+    for k in 0..3 {
+        if fixed[k] {
+            v[k] = 0.0;
+        }
+    }
+    v
+}
+
+/// Minimize ||r - delta c||² for each free coordinate in turn, where c is
+/// its stiffness column. Only the change representable in x updates r.
+pub fn refine_row(
+    i: usize,
+    cols: &[u32],
+    blocks: &[[[f64; 3]; 3]],
+    fixed: &[[bool; 3]],
+    x: &mut [[f64; 3]],
+    r: &mut [[f64; 3]],
+) {
+    for a in 0..3 {
+        if fixed[i][a] {
+            continue;
+        }
+        let mut diag = [0.0; 3];
+        let mut cr = 0.0;
+        let mut cc = 0.0;
+        for q in 0..cols.len() {
+            let j = cols[q] as usize;
+            // K_ji = K_ijᵀ. The diagonal is minus the sum of ALL blocks,
+            // including neighbors whose own equations are constrained.
+            for k in 0..3 {
+                diag[k] -= blocks[q][k][a];
+            }
+            let c = free(blocks[q][a], fixed[j]);
+            cr += dot(c, r[j]);
+            cc += dot(c, c);
+        }
+        diag = free(diag, fixed[i]);
+        cr += dot(diag, r[i]);
+        cc += dot(diag, diag);
+        if cc <= 0.0 || !cc.is_finite() {
+            continue;
+        }
+        let value = x[i][a] + cr / cc;
+        let delta = value - x[i][a];
+        if delta == 0.0 || !delta.is_finite() {
+            continue;
+        }
+        x[i][a] = value;
+        for k in 0..3 {
+            r[i][k] -= delta * diag[k];
+        }
+        for q in 0..cols.len() {
+            let j = cols[q] as usize;
+            let c = free(blocks[q][a], fixed[j]);
+            for k in 0..3 {
+                r[j][k] -= delta * c[k];
+            }
+        }
+    }
+}
+
 pub fn transposed_product(a: [[f64; 3]; 3], x: [f64; 3]) -> [f64; 3] {
     let mut y = [0.0; 3];
     for i in 0..3 {

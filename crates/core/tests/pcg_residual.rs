@@ -1,16 +1,28 @@
+mod common;
 use rattle_core::{
-    build_mesh, kernel, prepare, solve, Cancel, Constraint, Geometry, Load, MeshSettings,
-    SolveOptions, Study,
+    build_mesh, pcg, solve, Cancel, Constraint, Geometry, Load, MeshSettings, SolveOptions, Study,
+    V3,
 };
+use std::cell::{Cell, RefCell};
 
 #[test]
 fn sparse_cantilever_converges_without_periodic_residual_replacement() -> anyhow::Result<()> {
+    cantilever(30, 5e-10, 3500)
+}
+
+#[test]
+fn sparse_cantilever_recovers_when_rounded_displacements_stall() -> anyhow::Result<()> {
+    // At 240 nodes, ordinary restarts alone miss this tolerance for 500 steps.
+    cantilever(14, 1.25e-10, 500)
+}
+
+fn cantilever(nx: usize, relative_tolerance: f64, max_iterations: usize) -> anyhow::Result<()> {
     let mut study = Study {
         geometry: Geometry::Block {
             size_mm: [150., 5., 2.5],
         },
         mesh: MeshSettings {
-            divisions: Some([30, 3, 3]),
+            divisions: Some([nx, 3, 3]),
             ..Default::default()
         },
         constraints: vec![Constraint {
@@ -22,8 +34,8 @@ fn sparse_cantilever_converges_without_periodic_residual_replacement() -> anyhow
             total_n: [0., -5., 0.],
         }],
         solver: SolveOptions {
-            relative_tolerance: 5e-10,
-            max_iterations: 3500,
+            relative_tolerance,
+            max_iterations,
         },
         ..Default::default()
     };
@@ -36,37 +48,84 @@ fn sparse_cantilever_converges_without_periodic_residual_replacement() -> anyhow
     assert!(solution.summary.relative_residual <= study.solver.relative_tolerance);
     assert!((solution.summary.reaction_n[1] - 5.).abs() < 1e-6);
 
-    // Independently check free equilibrium from element stresses, bypassing PCG
-    // and the sparse matrix used to compute the reported residual.
-    let mut internal = vec![[0.; 3]; mesh.nodes.len()];
-    for (&tet, &stress) in mesh.tets.iter().zip(&solution.stress) {
-        let (volume, g) = kernel::gradients(mesh.vertices(tet));
-        for (node, force) in tet
-            .into_iter()
-            .zip(kernel::internal_forces(g, stress, volume))
-        {
-            for (sum, f) in internal[node as usize].iter_mut().zip(force) {
-                *sum += f;
-            }
-        }
-    }
-    let boundary = prepare(&mesh, &study)?;
-    let mut residual2 = 0.;
-    let mut load2 = 0.;
-    for (i, force) in internal.iter().enumerate() {
-        for (k, &f) in force.iter().enumerate() {
-            if !boundary.fixed[i][k] {
-                let load = boundary.forces[i][k];
-                residual2 += (load - f).powi(2);
-                load2 += load * load;
-            }
-        }
-    }
-    let relative = (residual2 / load2).sqrt();
+    let relative = common::element_residual(&mesh, &study, &solution)?;
     eprintln!(
         "{} iterations, reported residual {:.3e}, stress-based residual {relative:.3e}",
         solution.summary.iterations, solution.summary.relative_residual
     );
     assert!(relative <= study.solver.relative_tolerance, "{relative:e}");
     Ok(())
+}
+
+#[test]
+fn stalled_pcg_verifies_one_budgeted_trial_and_discards_partial_work() {
+    // Simulate rounding the stored field after an exact step on the identity.
+    // The recurrence reports zero while the true residual stays at GAP.
+    const GAP: f64 = 1.5e-8;
+    struct Rounded {
+        candidate: Option<f64>,
+        attempts: Cell<usize>,
+        history: RefCell<Vec<f64>>,
+    }
+    impl pcg::Operator for Rounded {
+        fn apply(&self, x: &[V3], y: &mut [V3]) {
+            y.copy_from_slice(x);
+        }
+        fn precondition(&self, r: &[V3], z: &mut [V3]) {
+            z.copy_from_slice(r);
+        }
+        fn progress(&self, i: usize, residual: f64) -> bool {
+            let mut history = self.history.borrow_mut();
+            assert_eq!(i, history.len());
+            history.push(residual);
+            true
+        }
+        fn step(&self, x: &mut [V3], r: &mut [V3], p: &[V3], ap: &[V3], alpha: f64) -> f64 {
+            let rr = pcg::step(x, r, p, ap, alpha);
+            x[0][0] = 1. - GAP;
+            rr
+        }
+        fn refine(&self, x: &mut [V3], r: &mut [V3]) -> pcg::Refinement {
+            assert_eq!(self.history.borrow().len(), 3);
+            self.attempts.set(self.attempts.get() + 1);
+            assert_eq!(r[0][0], 1. - x[0][0]);
+            x[0][0] = self.candidate.unwrap_or(1.);
+            r.fill([0.; 3]); // Even a bad trial claims to have converged.
+            if self.candidate.is_some() {
+                pcg::Refinement::Candidate
+            } else {
+                pcg::Refinement::Cancelled
+            }
+        }
+    }
+    for (limit, tol, candidate, expected) in [
+        (2, 1e-8, Some(1.), (2, 1, 0)),           // no budget left
+        (3, 1e-8, Some(1.), (3, 0, 1)),           // converges on the last step
+        (3, 1e-8, Some(1. - 1.25e-8), (3, 1, 1)), // improved, still above target
+        (6, 1e-8, Some(0.), (6, 1, 1)),           // worse trial, restart only
+        (6, 1e-8, Some(f64::NAN), (6, 1, 1)),
+        (6, 1e-8, None, (2, 3, 1)),      // cancelled during refinement
+        (6, 1e-10, Some(1.), (6, 1, 0)), // far from tolerance
+        (6, 1e-7, Some(1.), (1, 0, 0)),  // ordinary convergence
+    ] {
+        let op = Rounded {
+            candidate,
+            attempts: Cell::new(0),
+            history: RefCell::new(Vec::new()),
+        };
+        let mut x = [[0.; 3]];
+        let (i, residual, status) = pcg::pcg(&op, &[[1., 0., 0.]], &mut x, tol, limit);
+        assert_eq!((i, status, op.attempts.get()), expected);
+        let history = op.history.into_inner();
+        assert_eq!(history.len(), i + 1);
+        assert_eq!(history[i], residual);
+        assert_eq!(residual, (1. - x[0][0]).abs());
+        assert_eq!(status == 0, residual <= tol);
+        assert!(history[1..].iter().all(|&v| v <= history[1]));
+        if i == 3 {
+            assert_eq!(x[0][0], candidate.unwrap());
+        } else {
+            assert_eq!(x[0][0], 1. - GAP);
+        }
+    }
 }

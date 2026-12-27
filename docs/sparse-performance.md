@@ -63,10 +63,9 @@ is already in that revision. Run these commands from the repository root.
 reference=$(mktemp -d)
 candidate=$(mktemp -d)
 git archive 53e44a1 | tar -xf - -C "$reference"
-cp crates/core/tests/sparse_cad.rs "$reference/crates/core/tests/"
+git archive 339eb61c crates/core/tests/sparse_cad.rs | tar -xf - -C "$reference"
 cp -R "$reference/." "$candidate/"
-cp crates/core/src/sparse.rs "$candidate/crates/core/src/"
-cp crates/core/src/sparse/* "$candidate/crates/core/src/sparse/"
+git archive 339eb61c crates/core/src/sparse.rs crates/core/src/sparse | tar -xf - -C "$candidate"
 ```
 
 In each directory, prebuild the tests and then run them separately.
@@ -137,12 +136,53 @@ At 0.25 mm the mean Y displacement of tip nodes was −3.06144 mm in both
 runs. The Euler–Bernoulli estimate was −3.08571 mm. The Y reaction was
 +5.00000000003 N with the two-level solver.
 
-The 0.16 mm beam is a **stopping diagnostic**. Its 351,453 nodes and
-1,864,082 tetrahedra gave a true residual near 1.15e-8, consistent with
-rounding the stored displacements to double precision. It **did not
-converge** at the requested 1e-8. The diagnostic caps the run at 96
-iterations and checks that above-tolerance results return no solution.
-It also checks the physical results if a build reaches tolerance.
+At 0.16 mm the two-level solver alone stalled near `1.15e-8`, consistent
+with small displacement updates rounding away in double precision.
+Restarting PCG from the recomputed residual did not reach the requested
+`1e-8` in 5,000 iterations.
+
+The sparse solver now tries **one coordinate sweep** if a failed true
+residual check is no better than the previous failed check and is within
+twice the tolerance. For each free component with stiffness column `c`,
+it adds `(cᵀr)/(cᵀc)` to the stored displacement and updates the working
+residual with the actual rounded change. It reuses two PCG vectors and
+counts the sweep as one iteration. Only an improvement measured by a
+fresh `b − Ku` is kept. If the result still misses tolerance, ordinary
+PCG restarts with the remaining budget. A solve can still fail.
+
+On the machine above, both builds meshed 351,453 nodes and 1,864,082
+tetrahedra with fingerprint `d3569c9c2c9e8cd7`. In one release run with
+the default budget, the baseline returned no fields after 72.446 s at
+`1.14357e-8`. The updated solve took 0.652 s and reached `9.49156e-9`
+at iteration 53. A separate assembly from element stresses measured
+`9.49157e-9`. Mean tip motion was −3.07666 mm and the Y reaction was +5 N.
+
+The diagnostic normally caps this case at 96 iterations. In three pairs
+of runs, median time in `solve` was 1.013 s before (limit reached) and
+0.613 s after (converged). The 0.25 mm control took 36 iterations and
+reached `6.51032e-9` in both builds, with medians of 0.130 and 0.132 s.
+These timings exclude meshing and independent verification. Mesh and
+rounding differences can change the stopping point on another build.
+
+To isolate the sweep, use the same test on two copies of `6ade4dd`.
+Run from the repository root with `RATTLE_GMSH` set as above.
+
+```sh
+before=$(mktemp -d)
+after=$(mktemp -d)
+git archive 6ade4dd | tar -xf - -C "$before"
+git archive a042dd44 crates/core/tests/common crates/core/tests/sparse_cad.rs | tar -xf - -C "$before"
+cp -R "$before/." "$after/"
+git archive a042dd44 crates/core/src/lib.rs crates/core/src/solve.rs crates/core/src/pcg.rt \
+    crates/core/src/sparse.rs crates/core/src/sparse/blocks.rt | tar -xf - -C "$after"
+for dir in "$before" "$after"; do
+    (cd "$dir" && cargo test --release --locked -p rattle-core --test sparse_cad thin_ -- --ignored --nocapture --test-threads=1)
+done
+```
+
+For the longer comparison, change `Some(96)` to `Some(5000)` in both
+temporary copies of `crates/core/tests/sparse_cad.rs` and rerun the loop.
+The [small regression](../crates/core/tests/pcg_residual.rs) needs no Gmsh.
 
 ### Independent field check
 
