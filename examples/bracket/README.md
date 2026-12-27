@@ -68,6 +68,12 @@ Silicon, use `examples/bracket/bracket.json` in the linked `deck` command.
 
 ## Compare mesh sizes
 
+In the desktop, open the loaded study and choose **Mesh**. Set the target
+to 1.5 mm, the minimum to 0.75 mm and curvature samples to 48. Select
+**Apply and mesh**, then **Keep assignments and mesh**. Verify the three
+rings above and solve again. See [desktop checks](../../docs/desktop.md#keep-supports-and-loads-during-refinement)
+or the [MCP refinement example](../../docs/mcp.md#refine-a-checked-cad-study).
+
 The [optional test](../../crates/core/tests/bracket.rs) reads the study, checks
 the selected rings and equilibrium, then repeats the solve on two finer meshes.
 

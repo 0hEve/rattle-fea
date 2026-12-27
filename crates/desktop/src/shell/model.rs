@@ -1,7 +1,7 @@
 //! Lifetimes of the study, its mesh, face selections and derived results.
-use super::jobs::{Job, Meshed, Output, Work};
+use super::jobs::{CadSource, Job, Meshed, Output, Work};
 use crate::viewport::Pick;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use rattle_core::{Constraint, Geometry, Load, Mesh, MeshSettings, Solution, Study};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,10 +64,43 @@ impl Edit {
     }
 }
 
+pub struct Refinement {
+    study: Box<Study>,
+    source: Arc<CadSource>,
+}
+
+impl Refinement {
+    fn checked_study(mut self, doc: &Document, next: &Meshed) -> Result<Study> {
+        let current = doc.meshed.as_ref().context("Missing original mesh")?;
+        anyhow::ensure!(
+            [current, next].iter().all(|data| data
+                .source
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, &self.source))),
+            "The original CAD input is unavailable"
+        );
+        anyhow::ensure!(
+            current
+                .mesh
+                .faces
+                .iter()
+                .map(|f| &f.id)
+                .eq(next.mesh.faces.iter().map(|f| &f.id)),
+            "The set of CAD faces changed"
+        );
+        // Check the saved measurements as well as the displayed ones. Two
+        // individually small changes can exceed the original tolerance.
+        doc.study.verify_face_checks(&next.mesh)?;
+        self.study.capture_face_checks(&next.mesh)?;
+        Ok(*self.study)
+    }
+}
+
 pub enum OnMesh {
     Inspect,
     Solve,
     Remesh(Geometry, MeshSettings),
+    Refine(Refinement),
 }
 
 pub enum Change {
@@ -167,6 +200,35 @@ impl Document {
         self.study.assigned_face_ids().next().is_some()
     }
 
+    /// Only spacing edits on the same import can offer checked transfer. Capture
+    /// the faces the user sees, including unsaved edits and new local sizes.
+    pub fn refinement(&self, geometry: &Geometry, settings: &MeshSettings) -> Option<Refinement> {
+        let current = self.meshed.as_ref()?;
+        let source = current.source.as_ref()?;
+        if geometry != &self.study.geometry || !self.has_face_assignments() {
+            return None;
+        }
+        let spacing = MeshSettings {
+            size_mm: settings.size_mm,
+            min_size_mm: settings.min_size_mm,
+            curvature_samples: settings.curvature_samples,
+            face_sizes: settings.face_sizes.clone(),
+            ..self.study.mesh.clone()
+        };
+        if spacing == self.study.mesh || spacing != *settings {
+            return None;
+        }
+        // Check the whole prior selection before dropping any size from it.
+        self.study.verify_face_checks(&current.mesh).ok()?;
+        let mut candidate = self.study.clone();
+        candidate.mesh = spacing;
+        candidate.capture_face_checks(&current.mesh).ok()?;
+        Some(Refinement {
+            study: Box::new(candidate),
+            source: source.clone(),
+        })
+    }
+
     fn check_assignments(&self) -> Result<()> {
         if let Some(mesh) = self.mesh() {
             if let Err(error) = self.study.verify_face_checks(mesh) {
@@ -207,11 +269,16 @@ impl Document {
     }
 
     pub fn start_mesh(&mut self, next: OnMesh) -> Result<()> {
-        let (geometry, settings) = match &next {
-            OnMesh::Remesh(g, s) => (g, s),
-            _ => (&self.study.geometry, &self.study.mesh),
+        let (geometry, settings, source) = match &next {
+            OnMesh::Remesh(g, s) => (g, s, None),
+            OnMesh::Refine(candidate) => (
+                &candidate.study.geometry,
+                &candidate.study.mesh,
+                Some(candidate.source.clone()),
+            ),
+            _ => (&self.study.geometry, &self.study.mesh, None),
         };
-        self.start(Work::Mesh(geometry.clone(), settings.clone()))?;
+        self.start(Work::Mesh(geometry.clone(), settings.clone(), source))?;
         self.after_mesh = next;
         Ok(())
     }
@@ -229,7 +296,12 @@ impl Document {
     /// The prior document stays coherent if a replacement mesh fails or is cancelled.
     fn install_mesh(&mut self, meshed: Meshed, next: OnMesh) -> Result<()> {
         let auto_solve = matches!(next, OnMesh::Solve);
-        if let OnMesh::Remesh(geometry, settings) = next {
+        let refining = matches!(next, OnMesh::Refine(_));
+        if let OnMesh::Refine(refinement) = next {
+            self.study = refinement.checked_study(self, &meshed)
+                .context("Could not keep assignments. The previous mesh is unchanged. Clear assignments and mesh to reselect faces.")?;
+            self.dirty = true;
+        } else if let OnMesh::Remesh(geometry, settings) = next {
             let mut candidate = self.study.clone();
             candidate.geometry = geometry;
             candidate.mesh = settings;
@@ -265,6 +337,9 @@ impl Document {
         self.notice.clear();
         // Keep the new mesh inspectable even when the saved picks are stale.
         self.check_assignments()?;
+        if refining {
+            self.notice = "Assignments kept. Review the faces and solve again.".into();
+        }
         if auto_solve {
             self.solve()?;
         }
@@ -308,6 +383,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checked_refinement_verifies_saved_and_unsaved_picks_before_replacing_results() {
+        // A small synthetic mesh gives us precise control over the returned
+        // measurements, including a change on an otherwise untouched face.
+        let mut study = Study::default();
+        let block = study.geometry.clone();
+        study.geometry = Geometry::Step {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cad/bar.step"),
+        };
+        let source = CadSource::capture(&study.geometry).unwrap().map(Arc::new);
+        let meshed = || {
+            let mut mesh = rattle_core::build_mesh(&block, &MeshSettings::default()).unwrap();
+            for (i, face) in mesh.faces.iter_mut().enumerate() {
+                face.id = format!("step:{}", i + 1);
+            }
+            Meshed {
+                stats: rattle_core::mesh_stats(&mesh).unwrap(),
+                mesh: Arc::new(mesh),
+                source: source.clone(),
+            }
+        };
+        let current = meshed();
+        study.constraints[0].face = "step:1".into();
+        study.loads = vec![Load::Force {
+            face: "step:2".into(),
+            total_n: [1000., 0., 0.],
+        }];
+        study.capture_face_checks(&current.mesh).unwrap();
+        study.face_checks[1].area_mm2 *= 0.98;
+        study.loads.push(Load::Pressure {
+            face: "step:3".into(),
+            mpa: 0.5,
+        });
+        study.loads.push(Load::Gravity {
+            acceleration_m_s2: [0., 0., -9.81],
+        });
+        let mut settings = study.mesh.clone();
+        settings.face_sizes.push(rattle_core::FaceSize {
+            face: "step:4".into(),
+            size_mm: 1.,
+            distance_mm: 4.,
+        });
+        let mut doc = Document::new(study.clone(), "Part".into(), None, 1);
+        doc.install_mesh(current, OnMesh::Inspect).unwrap();
+        let mesh = doc.meshed.as_ref().unwrap().mesh.clone();
+        let solution = Arc::new(
+            rattle_core::solve(&mesh, &study, &rattle_core::Cancel::new(false), &|_, _| {})
+                .unwrap(),
+        );
+        doc.solution = Some(solution.clone());
+        doc.selected = Some("step:3".into());
+        let refine =
+            |doc: &Document| OnMesh::Refine(doc.refinement(&study.geometry, &settings).unwrap());
+        for edit in [
+            |m: &mut Mesh| m.faces[0].normal[0] *= -1.,
+            // Close to the displayed face but outside the saved tolerance.
+            |m: &mut Mesh| m.faces[1].area_mm2 *= 1.02,
+            |m: &mut Mesh| m.faces[2].area_mm2 *= 0.5,
+            |m: &mut Mesh| m.faces[3].center_mm[0] += 10.,
+            |m: &mut Mesh| m.faces[4].id = "step:8".into(),
+        ] {
+            let mut next = meshed();
+            edit(Arc::get_mut(&mut next.mesh).unwrap());
+            assert!(doc.install_mesh(next, refine(&doc)).is_err());
+            assert_eq!(doc.study, study);
+            assert!(!doc.dirty);
+            assert_eq!(doc.selected.as_deref(), Some("step:3"));
+            assert!(Arc::ptr_eq(&mesh, &doc.meshed.as_ref().unwrap().mesh));
+            assert!(Arc::ptr_eq(&solution, doc.solution.as_ref().unwrap()));
+        }
+        doc.install_mesh(meshed(), refine(&doc)).unwrap();
+        assert_eq!(doc.study.constraints, study.constraints);
+        assert_eq!(doc.study.loads, study.loads);
+        assert_eq!(doc.study.face_checks.len(), 4);
+        assert!(doc.selected.is_none() && doc.solution.is_none());
+    }
+
+    #[test]
     fn remeshing_checks_local_sizes_before_committing_and_allows_clear_then_reselect() {
         let meshed = |swapped: bool| {
             let block = Study::default();
@@ -317,6 +469,7 @@ mod tests {
             Meshed {
                 mesh: Arc::new(mesh),
                 stats,
+                source: None,
             }
         };
         let geometry = Geometry::Step {
@@ -392,6 +545,7 @@ mod tests {
             Meshed {
                 mesh: Arc::new(mesh),
                 stats,
+                source: None,
             },
             next,
         )
