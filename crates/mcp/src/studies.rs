@@ -31,7 +31,7 @@ const MAX_OPEN_NODES: usize = 2 * core::MAX_NODES;
 pub struct Model {
     pub mesh: Arc<Mesh>,
     pub stats: MeshStats,
-    pub points: Vec<u32>,
+    pub sample_facets: Vec<usize>,
 }
 
 impl Model {
@@ -61,14 +61,11 @@ impl Model {
             )
         })?;
         call.check()?;
-        let mut points = vec![0; mesh.faces.len()];
-        for facet in &mesh.facets {
-            points[facet.face as usize] = facet.nodes[0];
-        }
+        let sample_facets = faces::sample_facets(&mesh);
         Ok(Self {
             mesh: Arc::new(mesh),
             stats,
-            points,
+            sample_facets,
         })
     }
 }

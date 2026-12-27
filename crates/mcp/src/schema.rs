@@ -302,7 +302,7 @@ fn definitions() -> Vec<Value> {
             object(open,&[]), setup_keys,false),
         tool("study_inspect","Read the current revision, setup, mesh statistics and applied resultant. Use section to page constraints, loads, warnings, nodes, elements or facets before solving.",
             object(extend(extend(study.clone(),&page), &json!({"section":choice(&["constraints","loads","warnings","nodes","elements","facets"])})),&["study_id"]), setup_keys,true),
-        tool("faces","Find face IDs by point_mm (within tolerance_mm of a reference mesh triangle), plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
+        tool("faces","Find face IDs by point_mm (within tolerance_mm of a reference mesh triangle), plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging. Rows include a triangle centroid point_mm in mm. For results on the same study revision, use table=elements and ids=[sample_element_id] for the owner's raw stress in MPa or table=facets and ids=[sample_facet_id] for the triangle. Both IDs start at zero.",
             object(extend(extend(study.clone(),&page),&filter),&["study_id"]), &["study_id","revision","total","rows"],true),
         tool("study_edit", &study_help(
             "Atomically patch mesh/solver and replace supplied material, constraints or loads. Use dry_run:true to preview. On conflict, call study_inspect before retrying. For axial_bar, replace STUDY and set expected_revision to the current revision.",
