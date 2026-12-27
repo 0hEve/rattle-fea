@@ -20,12 +20,12 @@ pub(super) enum Dialog {
         clear: OnMesh,
         keep: Option<model::Refinement>,
     },
-    Block(V3, f64),
+    Block(V3, MeshSettings),
     Import {
         path: PathBuf,
         stl: bool,
         scale: Option<f64>,
-        size: f64,
+        mesh: MeshSettings,
     },
 }
 
@@ -152,10 +152,7 @@ impl Desktop {
     fn perform(&mut self, ctx: &Context, action: FileAction) -> Result<()> {
         match action {
             FileAction::New => {
-                self.dialog = Some(Dialog::Block(
-                    [120.0, 24.0, 16.0],
-                    MeshSettings::default().size_mm,
-                ))
+                self.dialog = Some(Dialog::Block([120.0, 24.0, 16.0], MeshSettings::default()))
             }
             FileAction::Example => {
                 self.replace(Study::default(), "Cantilever".into(), None, true)?
@@ -185,7 +182,7 @@ impl Desktop {
                         path,
                         stl,
                         scale: None,
-                        size: MeshSettings::default().size_mm,
+                        mesh: MeshSettings::default(),
                     });
                 }
             }
@@ -197,13 +194,10 @@ impl Desktop {
         Ok(())
     }
 
-    fn blank(&mut self, geometry: Geometry, title: String, size_mm: f64) -> Result<()> {
+    fn blank(&mut self, geometry: Geometry, title: String, mesh: MeshSettings) -> Result<()> {
         let study = Study {
             geometry,
-            mesh: MeshSettings {
-                size_mm,
-                ..Default::default()
-            },
+            mesh,
             constraints: Vec::new(),
             loads: Vec::new(),
             ..Default::default()
@@ -247,15 +241,15 @@ impl Desktop {
                         }
                         "Clear assignments and mesh"
                     }
-                    Dialog::Block(dimensions, size) => {
+                    Dialog::Block(dimensions, mesh) => {
                         ui.heading("New block");
                         ui.label("Dimensions in mm");
                         inspector::axes(ui, dimensions, 0.1, true);
-                        mesh_size(ui, size);
-                        enabled = dimensions.iter().all(|n| *n > 0.0) && *size > 0.0;
+                        mesh_size(ui, &mut mesh.size_mm);
+                        enabled = dimensions.iter().all(|n| *n > 0.0) && mesh.size_mm > 0.0;
                         "Create and mesh"
                     }
-                    Dialog::Import { path, stl, scale, size } => {
+                    Dialog::Import { path, stl, scale, mesh } => {
                         ui.heading(if *stl { "Import STL" } else { "Import STEP" });
                         ui.add(Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate())
                             .on_hover_text(path.display().to_string());
@@ -274,11 +268,12 @@ impl Desktop {
                                 });
                             }
                             enabled = scale.is_some_and(|s| s > 0.0 && s.is_finite());
+                            inspector::split_stl_planes(ui, &mut mesh.split_stl_planes);
                         } else {
                             ui.label("The STEP reader converts the file’s length units to mm.");
                         }
-                        mesh_size(ui, size);
-                        enabled &= *size > 0.0;
+                        mesh_size(ui, &mut mesh.size_mm);
+                        enabled &= mesh.size_mm > 0.0;
                         "Import and mesh"
                     }
                 };
@@ -325,14 +320,14 @@ impl Desktop {
                 self.perform(ctx, action)
             }
             Dialog::Remesh { clear, .. } => self.doc.start_mesh(clear),
-            Dialog::Block(size_mm, size) => {
-                self.blank(Geometry::Block { size_mm }, "Block".into(), size)
+            Dialog::Block(size_mm, mesh) => {
+                self.blank(Geometry::Block { size_mm }, "Block".into(), mesh)
             }
             Dialog::Import {
                 path,
                 stl,
                 scale,
-                size,
+                mesh,
             } => {
                 let title = name(&path);
                 let geometry = if stl {
@@ -343,7 +338,7 @@ impl Desktop {
                 } else {
                     Geometry::Step { path }
                 };
-                self.blank(geometry, title, size)
+                self.blank(geometry, title, mesh)
             }
         };
         self.report(result);

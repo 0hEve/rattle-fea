@@ -102,6 +102,37 @@ fn edits_and_keyed_retries_keep_the_original_results_and_release_stale_setup() {
 }
 
 #[test]
+fn inline_picks_preserve_the_operator_until_a_changed_support_is_committed() {
+    let mut s = fixture();
+    let first = run(&mut s, 1, "original", 1000);
+    let mut edit = json!({"study_id":"s","expected_revision":1,
+        "constraints":[{"face":{"normal":[-1,0,0]},"lock":[true,true,true]}],
+        "loads":[{"kind":"force","face":{"normal":[0,0,1]},"total_n":[0,0,-100]}]});
+    let load_only = call(&mut s, "study_edit", edit.clone());
+    assert_eq!(load_only["resolved_faces"][0]["id"], "x-");
+    assert_eq!(load_only["resolved_faces"][1]["id"], "z+");
+    assert!(retained(&s));
+    let second = run(&mut s, 2, "changed", 1000);
+    assert!((second["summary"]["applied_n"][2].as_f64().unwrap() + 100.).abs() < 1e-8);
+
+    edit["constraints"][0]["face"] = json!({"normal":[0,-1,0]});
+    let stale = s.call("study_edit", &edit, &Call::default());
+    assert_eq!(stale.err().unwrap().0["code"], "revision_conflict");
+    edit["expected_revision"] = 2.into();
+    edit["dry_run"] = true.into();
+    let preview = call(&mut s, "study_edit", edit.clone());
+    assert_eq!(preview["resolved_faces"][0]["id"], "y-");
+    assert_eq!(preview["revision"], 2);
+    assert!(retained(&s));
+    edit["dry_run"] = false.into();
+    let changed = call(&mut s, "study_edit", edit);
+    assert_eq!(changed["revision"], 3);
+    assert_eq!(changed["resolved_faces"], preview["resolved_faces"]);
+    assert!(!retained(&s));
+    assert_eq!(run(&mut s, 1, "original", 0), first);
+}
+
+#[test]
 fn clearing_the_setup_drops_the_operator_and_preserves_old_jobs() {
     let mut s = fixture();
     let first = run(&mut s, 1, "original", 1000);

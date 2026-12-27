@@ -15,6 +15,8 @@ Save open studies before reconnecting.
    the bounds, volume, material and warnings. For a known point inside a
    face, pass `point_mm` and `expect_count:1` to `faces`. Check the area and
    normal. Use `view` with the face ID to see the selection. Recheck after remeshing.
+   If an STL seat shares a face with its fillet, try `"mesh":{"split_stl_planes":true}`
+   and reselect supports, loads and local sizes on the new faces.
 2. Send constraints and loads together in `study_edit` with `expected_revision`.
    Check the resultant before `solve`. Specify the total force **per face**.
 3. If running, call `job` with `wait_ms`. Request `trace:true` for convergence
