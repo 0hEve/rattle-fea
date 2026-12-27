@@ -59,9 +59,12 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
           rustc -vV
 
-      - name: Check formatting
+      - name: Check formatting and lint the workspace
         if: runner.os == 'Linux'
-        run: cargo fmt --all --check
+        run: |
+          rustup component add clippy --toolchain "$RUSTUP_TOOLCHAIN"
+          cargo fmt --all --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
 
       # Match Rattle numerics for PRs and dispatch. Push builds only run on main.
       - name: Enable the preview compiler for trusted source
