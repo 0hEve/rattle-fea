@@ -49,6 +49,9 @@ such as 1 for mm or 25.4 for inches. Remove block-only `divisions`. CAD import
 requires [Gmsh with OpenCASCADE and HXT](cad.md). Set `RATTLE_GMSH` to its
 absolute executable path if needed. Block examples run without Gmsh.
 
+To refine selected CAD faces, set [`mesh.face_sizes`](local-sizing.md) using
+the face IDs returned by `inspect`.
+
 1. Run `inspect` with empty `constraints` and `loads` to discover selectable faces.
    It returns mesh counts, quality, volume and a page of face IDs, areas,
    centres, bounds, average outward normals and triangle counts. A curved

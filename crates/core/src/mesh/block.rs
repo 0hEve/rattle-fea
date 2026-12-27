@@ -18,6 +18,10 @@ const PATHS: [[usize; 3]; 6] = [
 
 pub(super) fn generate(size: V3, settings: &MeshSettings) -> Result<Mesh> {
     ensure!(
+        settings.face_sizes.is_empty(),
+        "face_sizes applies only to STEP and STL imports"
+    );
+    ensure!(
         size.iter().all(|&s| s.is_finite() && s > 0.0),
         "block dimensions must be positive and finite"
     );
