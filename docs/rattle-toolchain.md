@@ -69,21 +69,43 @@ It provides no formal proof or validation of a finite element solver.
 ## Compare standalone solvers
 
 The native `--stdin` executable runs preconditioned conjugate gradients
-(PCG) in single-threaded, double-precision Rattle. It stores one 3×3
-stiffness block per undirected edge and shares the graph with a zero-fill
-incomplete Cholesky factor. At 512 nodes and above it also tries a
-coarse correction. Four interpolation weights per
-node come from a tetrahedron in a background grid of at most 144 vertices.
+(PCG) in single-threaded, double-precision Rattle. All decks pass the same
+element, face, connectivity and restraint checks.
+
+The general solver stores one 3×3 stiffness block per undirected edge
+and shares the graph with a zero-fill incomplete Cholesky factor.
+At 512 nodes and above it also tries a coarse correction. Four interpolation
+weights per node come from a tetrahedron in a grid of at most 144 vertices.
 The coarse stiffness comes from projecting the actual constrained mesh
 onto this basis. Shifts for weak pivots affect only the preconditioner.
 
-The matrix-free operator checks convergence in the original node order.
-Any extra iterations use the remaining budget. It handles the entire
-solve for meshes with fewer than 32 nodes, limits below 16 iterations,
-a failed factorization or an estimated sparse allocation over 128 MiB.
-This bound excludes the input, output, validation and ordinary PCG workspace.
+When the graph exceeds its 128 MiB budget, the solver checks for the
+[block mesher's](../crates/core/src/mesh/block.rs) exact coordinates,
+node order and six ordered tetrahedra per cell. A match can use 27 stiffness
+stencils per level and a [symmetric geometric multigrid cycle](../crates/core/src/grid/standalone.rt).
+It uses the [shared grid arithmetic](../crates/core/src/grid/math.rt) for Tet4
+stiffness, damped Jacobi smoothing and a direct solve on at most 64 coarse
+nodes. Restriction is the transpose of trilinear interpolation. Component
+locks apply on every level.
 
-Use the pinned wrapper above for both builds. Revision `87e6858` provides
+The original element operator checks the free residual `b - Ku` and
+recovers reactions and stresses in deck order. Any extra iterations use
+the remaining budget. It handles the entire solve for meshes with fewer
+than 32 nodes, limits below 16 iterations, failed factorizations or
+over-budget meshes that do not match the grid. The 128 MiB limit on
+extra arrays excludes input, output, validation and ordinary PCG workspace.
+
+For a structured comparison, use revision `232aea0` as the reference in
+the build commands below. Copy [beam.json](../examples/beam.json), set
+`mesh.divisions` to `[90,18,14]` for a 25,935-node control that fits the
+edge graph. Then try `[46,46,46]` with `geometry.size_mm` set to
+`[100,100,100]` for 103,823 nodes. Prepare each with `rattle deck` and
+time both executables on that same file. For a million nodes, set the
+original beam's divisions to `[99,99,99]` and time the candidate alone.
+Full output includes 5,821,794 element rows and can reach 1 GB.
+Block studies need no Gmsh.
+
+For a CAD comparison use the pinned wrapper above. Revision `87e6858` provides
 the matrix-free baseline. Install [Gmsh](install-gmsh.md) first. The Rust
 CLI prepares each [deck](cli.md#check-the-standalone-rattle-solver) once
 so both executables receive identical mesh, load and tolerance records.

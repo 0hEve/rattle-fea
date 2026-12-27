@@ -492,8 +492,9 @@ impl System<'_> {
     }
 }
 
-// Start at zero and return the iterations charged to this candidate. The
-// caller always checks it with the original element operator in input order.
+// Return None when the graph exceeds the budget, so a structured deck can
+// try a stencil after all graph storage has been dropped. Otherwise return
+// the iterations charged to this candidate, starting from zero.
 pub(crate) fn iterate(
     problem: &serial::Problem<'_>,
     lambda: f64,
@@ -502,7 +503,7 @@ pub(crate) fn iterate(
     x: &mut [V3],
     rtol: f64,
     max_iter: usize,
-) -> usize {
+) -> Option<usize> {
     let n = x.len();
     let m = problem.tets.len();
     // Bound extra array storage. Each node needs ordering, rank, offsets,
@@ -514,20 +515,26 @@ pub(crate) fn iterate(
     const BUDGET: usize = 128 * 1024 * 1024;
     const NODE: usize = 264 + 4 + 76;
     const PAIR: usize = 2 * 9 * 8;
-    if n < 32 || max_iter < 16 || n > BUDGET / NODE || m > BUDGET / 24 {
-        return 0;
+    if n < 32 || max_iter < 16 {
+        return Some(0);
+    }
+    if n > BUDGET / NODE || m > BUDGET / 24 {
+        return None;
     }
     let workspace = NODE * n + 8 + 24 * m + (PAIR * MAX_COARSE + 24) * MAX_COARSE;
     if workspace > BUDGET {
-        return 0;
+        return None;
     }
 
     // A volume mesh typically has more edges than tetrahedra. Skip the
     // sort and graph allocation if even one edge per tet would be too much.
     // Check the actual edge count again before allocating any blocks.
     let max_edges = (BUDGET - workspace) / (PAIR + 8);
-    if m > max_edges || rhs.iter().all(|v| *v == [0.0; 3]) {
-        return 0;
+    if m > max_edges {
+        return None;
+    }
+    if rhs.iter().all(|v| *v == [0.0; 3]) {
+        return Some(0);
     }
 
     // A geometric sweep gives nearby nodes similar elimination ranks even
@@ -543,7 +550,7 @@ pub(crate) fn iterate(
     }
     let (start, columns) = pattern(problem.tets, &rank);
     if columns.len() > max_edges {
-        return 0;
+        return None;
     }
 
     let mut blocks = vec![Block::new(ZERO); columns.len()];
@@ -598,8 +605,8 @@ pub(crate) fn iterate(
                 load[order[i].1] = x[i];
             }
             x.copy_from_slice(&load);
-            return used;
+            return Some(used);
         }
     }
-    0
+    Some(0)
 }

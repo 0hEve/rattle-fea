@@ -4,6 +4,10 @@ mod kernel;
 mod pcg;
 mod serial;
 mod serial_edges;
+mod grid {
+    pub mod math;
+    pub mod standalone;
+}
 mod sparse {
     pub mod blocks;
     pub mod transfer;
