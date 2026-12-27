@@ -51,6 +51,23 @@ fn variant(kind: &str, fields: Value, required: &[&str]) -> Value {
 fn output(name: &str, required: &[&str]) -> Value {
     let mut fields = json!({"error":{"type":"object","required":["code","message","hint"],
         "properties":{"code":{"type":"string"},"message":{"type":"string"},"hint":{"type":"string"}}}});
+    if name == "job" {
+        let sample = object(
+            json!({
+                "iteration":{"type":"integer","minimum":0},
+                "elapsed_ms":{"type":"number","minimum":0,"description":"Milliseconds since the solve worker started."},
+                "relative_residual":{"type":"number","minimum":0}
+            }),
+            &["iteration", "elapsed_ms", "relative_residual"],
+        );
+        for (key, schema) in [
+            ("trace", array(sample, 0, crate::jobs::MAX_TRACE_SAMPLES)),
+            ("trace_downsampled", json!({"type":"boolean"})),
+        ] {
+            fields[key] = schema.clone();
+            fields["error"]["properties"][key] = schema;
+        }
+    }
     let mut keys = required.to_vec();
     if matches!(name, "study_open" | "study_inspect" | "study_edit") {
         keys.extend([
@@ -207,8 +224,9 @@ fn definitions() -> Vec<Value> {
             object(edit,require_revision),setup_keys,false),
         tool("solve","Solve or reuse the pinned revision. Provide a request_key for safe retries. Returns job_id and state. Short wait defaults to 250 ms, 0 returns immediately. Poll job if running.",
             object(extend(study.clone(),&wait),require_revision),job_keys,false),
-        tool("job","Get progress and summary by job_id or request_key. Set cancel:true to request cooperative cancellation. wait_ms defaults to 0.",
-            object(extend(json!({"job_id":id,"cancel":boolean}),&wait),&[]),job_keys,false),
+        tool("job","Poll by exactly one of job_id or request_key. wait_ms defaults to 0. Set cancel:true to request cancellation. Use trace:true to plot relative_residual against elapsed_ms or iteration, even after completion. On solve_failed, see error.trace.",
+            object(extend(json!({"job_id":id,"cancel":boolean,
+                "trace":{"type":"boolean","default":false,"description":"Return an ordered snapshot. Replace the previous trace on each poll. Long runs retain the first and latest samples and set trace_downsampled."}}),&wait),&[]),job_keys,false),
         tool("results","Page solved nodes (mm, N), raw tet elements (MPa), fixed-node reactions, exterior facets or warnings. Filter by face ID or exact zero-based ids. Pages stop at 128 rows or 24 KiB of rows. Follow next_offset until null. Export large ranges.",
             object(extend(json!({"job_id":id,"face":id,"table":choice(&["nodes","elements","reactions","facets","warnings"]),
                 "ids":array(count.clone(),1,PAGE_LIMIT)}),&page), &["job_id","table"]), &["job_id","revision","total","rows"],true),

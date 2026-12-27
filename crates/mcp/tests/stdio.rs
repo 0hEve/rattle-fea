@@ -61,6 +61,33 @@ fn modern_discovery_inline_requests_and_legacy_handshake() {
 }
 
 #[test]
+fn trace_is_optional_and_only_available_on_job() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let list = c.rpc("tools/list", json!({"_meta":meta()}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let job = tools.iter().find(|t| t["name"] == "job").unwrap();
+    let input = &job["inputSchema"]["properties"]["trace"];
+    assert_eq!(input["type"], "boolean");
+    assert_eq!(input["default"], false);
+    let output = &job["outputSchema"]["properties"];
+    assert_eq!(output["trace"]["maxItems"], 128);
+    assert_eq!(output["trace"]["items"]["additionalProperties"], false);
+    assert_eq!(
+        output["trace"]["items"]["required"],
+        json!(["iteration", "elapsed_ms", "relative_residual"])
+    );
+    assert_eq!(output["trace"], output["error"]["properties"]["trace"]);
+    assert_eq!(output["trace_downsampled"]["type"], "boolean");
+    for tool in tools.iter().filter(|t| t["name"] != "job") {
+        assert!(tool["inputSchema"]["properties"].get("trace").is_none());
+        assert!(tool["outputSchema"]["properties"].get("trace").is_none());
+    }
+    let error = c.error("job", json!({"job_id":"j","trace":"true"}), "invalid_input");
+    assert_eq!(error["field"], "arguments.trace");
+}
+
+#[test]
 fn invalid_frames_are_bounded_and_do_not_desynchronize_stdio() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
