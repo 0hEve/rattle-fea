@@ -35,6 +35,29 @@ See [MCP tools](docs/mcp.md), [plane selection](examples/mcp/plate.py),
 If MCP is unavailable, the CLI supports the same
 study JSON with `inspect`, `validate` and `solve`.
 
+### Bracket shortcut
+
+With Gmsh installed and the server rooted at this repository, pass this to
+`study_open` to fix both bolt seats, check the open bore and load the front ring.
+
+```json
+{
+  "geometry":{"kind":"step","path":"examples/bracket/bracket.step"},
+  "material":"Aluminium 6061-T6",
+  "mesh":{"size_mm":2.5,"min_size_mm":1.25,"curvature_samples":30},
+  "constraints":[
+    {"face":{"point_mm":[-52,6,10],"normal":[0,0,1]},"lock":[true,true,true]},
+    {"face":{"point_mm":[40,6,10],"normal":[0,0,1]},"lock":[true,true,true]}
+  ],
+  "loads":[{"kind":"force","face":{"point_mm":[-17,-15,74],"normal":[0,-1,0]},"total_n":[0,1000,0]}],
+  "expect_faces":[{"point_mm":[0,-15,74],"expect_count":0}],
+  "solve":true,"request_key":"bracket-step-1"
+}
+```
+
+Check for three distinct IDs in `resolved_faces`. Poll `job` if running.
+Expect a −1000 N reaction in Y.
+
 ## Develop the application
 
 Use small, tested changes. Keep user geometry, local paths and generated artifacts out of Git.
