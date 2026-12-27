@@ -1,0 +1,51 @@
+// Fixed-size arithmetic shared by the Rattle and Rust builds. Sparse row
+// traversal, the permutation and Rayon scheduling live in the host.
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+pub fn transposed_product(a: [[f64; 3]; 3], x: [f64; 3]) -> [f64; 3] {
+    let mut y = [0.0; 3];
+    for i in 0..3 {
+        y[i] = a[0][i] * x[0] + a[1][i] * x[1] + a[2][i] * x[2];
+    }
+    y
+}
+
+// out -= a b^T
+pub fn subtract_product(out: &mut [[f64; 3]; 3], a: [[f64; 3]; 3], b: [[f64; 3]; 3]) {
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] -= dot(a[i], b[j]);
+        }
+    }
+}
+
+// Return the inverse lower triangular factor of d. Assess each pivot
+// relative to the original stiffness, independently of model units.
+pub fn inverse_cholesky(d: [[f64; 3]; 3], reference: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let p0 = d[0][0];
+    if !p0.is_finite() || p0 <= 0.02 * reference[0][0] {
+        return None;
+    }
+    let a = 1.0 / p0.sqrt();
+    let b = d[1][0] * a;
+    let c = d[2][0] * a;
+    let p1 = d[1][1] - b * b;
+    if !p1.is_finite() || p1 <= 0.02 * reference[1][1] {
+        return None;
+    }
+    let e = 1.0 / p1.sqrt();
+    let f = (d[2][1] - b * c) * e;
+    let p2 = d[2][2] - c * c - f * f;
+    if !p2.is_finite() || p2 <= 0.02 * reference[2][2] {
+        return None;
+    }
+    let h = 1.0 / p2.sqrt();
+    let l10 = -b * a * e;
+    Some([
+        [a, 0.0, 0.0],
+        [l10, e, 0.0],
+        [-(c * a + f * l10) * h, -f * e * h, h],
+    ])
+}
