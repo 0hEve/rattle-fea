@@ -154,6 +154,9 @@ fn output(name: &str, required: &[&str]) -> Value {
                     "xyz_mm":array(json!({"type":"number"}),3,3)}),
                 &["element_id", "xyz_mm", "von_mises_mpa"],
             ),
+            "positive_side_nodal_n" | "resultant_minus_nodal_n" if name == "section" => {
+                array(json!({"type":"number"}), 3, 3)
+            }
             "rows" | "materials" | "constraints" | "loads" | "warnings" => json!({"type":"array"}),
             "mesh" | "min" | "max" | "material" | "summary" | "mesh_settings" | "solver"
             | "geometry" => json!({"type":"object"}),
@@ -316,9 +319,9 @@ fn definitions() -> Vec<Value> {
         tool("probe","Min/max, zero-based IDs and locations for a scalar on the whole job or one face. Face extrema use unique nodes or adjoining tetrahedra. Set include_means for signed displacement and raw von Mises means. Reaction probes return resultant_n over restrained nodes.",
             object(json!({"job_id":id,"face":id,"field":choice(&crate::results::fields()),
                 "include_means":{"type":"boolean","default":false,"description":"On displacement or element probes, also return mean_displacement_mm (signed XYZ vector) and mean_von_mises_mpa weighted by undeformed face area (area_mm2) or whole volume (volume_mm3)."}}),&["job_id","field"]), &["job_id","revision","min","max"],true),
-        tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa), and integrated traction (N) for the positive normal. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
+        tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa) and XYZ forces (N). resultant_n integrates traction on the positive normal. For a free-body check, positive_side_nodal_n sums applied forces and reactions at nodes > at_mm (>= at the mesh maximum). resultant_minus_nodal_n is integrated minus nodal. Crossing loads and supports split by node. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
             object(json!({"job_id":id,"axis":choice(&["x","y","z"]),"at_mm":number}), &["job_id","axis","at_mm"]),
-            &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n"],true),
+            &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n","positive_side_nodal_n","resultant_minus_nodal_n"],true),
         tool("view","Return a PNG of exterior facets. Use study_id + expected_revision to inspect geometry and optionally highlight one face, or job_id + field for a solved contour. Direction is the camera position (default iso). Deformation scale defaults to 0, 1 is true scale. Range covers the full solution.",
             object(extend(json!({"face":id,"job_id":id,"field":choice(&["von_mises_mpa","displacement_mm"]),
                 "direction":choice(&["iso","x+","x-","y+","y-","z+","z-"]),
