@@ -568,6 +568,72 @@ fn serial_mixed_tractions_recover_independent_shear_and_normal_fields() {
 }
 
 #[test]
+fn serial_requires_opposite_face_neighbors_in_one_solid() {
+    // Clamp the base and pull on node 3. An unloaded extra body can have
+    // a free rigid mode even if this load converges with zero residual.
+    let solve = |extra_nodes: &[V3], extra_tets: &[[u32; 4]]| {
+        let nodes = [UNIT.nodes, extra_nodes].concat();
+        let tets = [UNIT.tets, extra_tets].concat();
+        let n = nodes.len();
+        let mut fixed = vec![[false; 3]; n];
+        fixed[..3].fill([true; 3]);
+        let mut forces = vec![[0.; 3]; n];
+        forces[3][2] = 1.;
+        let problem = serial::Problem {
+            nodes: &nodes,
+            tets: &tets,
+            fixed: &fixed,
+            forces: &forces,
+            young_mpa: 200000.,
+            poisson: 0.,
+        };
+        let mut u = vec![[0.; 3]; n];
+        let mut r = vec![[0.; 3]; n];
+        let mut s = vec![[0.; 6]; tets.len()];
+        let (_, residual, status) = problem.solve(&mut u, &mut r, &mut s, 1e-12, 20)?;
+        assert_eq!(status, 0);
+        assert!(residual <= 1e-12);
+        check_balance(&nodes, &forces, &r);
+        Ok::<_, &'static str>((u[3][2], s[0][2]))
+    };
+
+    let below = [0., 0., -1.];
+    let back = [0., -1., 0.];
+    for (uz, zz) in [
+        solve(&[], &[]).unwrap(),
+        solve(&[below], &[[1, 0, 2, 4]]).unwrap(),
+    ] {
+        near(uz, 3e-5, 1e-16);
+        near(zz, 6., 1e-12);
+    }
+    // The shared face omits node 0, so the first tet must be visited again.
+    solve(&[[1.; 3]], &[[1, 2, 3, 4]]).unwrap();
+    for duplicate in [[0, 1, 2, 3], [1, 2, 0, 3], [3, 2, 1, 0]] {
+        assert!(solve(&[], &[duplicate]).unwrap_err().contains("duplicate"));
+    }
+    assert!(solve(&[[0., 0., 2.]], &[[1, 2, 0, 4]])
+        .unwrap_err()
+        .contains("same side"));
+    assert!(
+        solve(&[below, [0., 0., -2.]], &[[1, 0, 2, 4], [1, 0, 2, 5]])
+            .unwrap_err()
+            .contains("non-manifold")
+    );
+    assert!(solve(&[back, below], &[[0, 1, 4, 5]])
+        .unwrap_err()
+        .contains("full faces"));
+    assert!(solve(&[[-1., 0., 0.], below, back], &[[0, 4, 5, 6]])
+        .unwrap_err()
+        .contains("full faces"));
+    // Both halves have face neighbors, but the halves share only edge 0-1.
+    let pairs = [[1, 0, 2, 4], [0, 1, 5, 6], [1, 0, 5, 7]];
+    assert!(solve(&[below, back, [0., -1., -1.], [0., -1., 1.]], &pairs)
+        .unwrap_err()
+        .contains("full faces"));
+    assert!(solve(&[below], &[]).unwrap_err().contains("unused node"));
+}
+
+#[test]
 fn serial_rejects_bad_geometry_supports_fields_materials_and_limits() {
     let mut u = [[0.; 3]; 4];
     let mut r = [[0.; 3]; 4];
@@ -772,6 +838,17 @@ fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
         1e-11,
     );
     near(stress[6], 21060f64.sqrt(), 1e-11);
+    let duplicate = format!("{}1 2 0 3\n", input.replacen("4 1", "4 2", 1));
+    let hinge = input.replacen("4 1", "6 2", 1).replace(
+        "0 1 2 3\n",
+        "0 -1 0 0 0 0 0 0 0\n0 0 -1 0 0 0 0 0 0\n0 1 2 3\n0 1 4 5\n",
+    );
+    for (deck, reason) in [(duplicate, "duplicate"), (hinge, "full faces")] {
+        let rejected = run(&deck);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(reason));
+    }
     for invalid in [
         input.replace("0 1 2 3", "0 1 3 2"),
         input.replace("1e-12 20", "1e-12 1"),
