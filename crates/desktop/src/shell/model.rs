@@ -1,5 +1,5 @@
 //! Lifetimes of the study, its mesh, face selections and derived results.
-use super::jobs::{CadSource, Job, Meshed, Output, Work};
+use super::jobs::{CadSource, Job, Meshed, Output, Sample, Work};
 use crate::viewport::Pick;
 use anyhow::{bail, Context, Result};
 use rattle_core::{Constraint, Geometry, Load, Mesh, MeshSettings, Solution, Study};
@@ -116,7 +116,7 @@ pub struct Document {
     pub dirty: bool,
     pub meshed: Option<Meshed>,
     pub solution: Option<Arc<Solution>>,
-    pub convergence: Vec<(usize, f64)>,
+    pub convergence: Vec<Sample>,
     pub selected: Option<String>,
     pub probe: Option<(usize, usize)>,
     pub generation: u64,
