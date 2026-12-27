@@ -1,0 +1,312 @@
+//! Dependency-free reference solver for a single conforming Tet4 solid.
+//! The caller supplies distributed nodal loads, including loads at supports.
+use crate::kernel;
+use crate::pcg;
+
+#[derive(Clone, Copy)]
+pub struct Problem<'a> {
+    pub nodes: &'a [[f64; 3]],
+    pub tets: &'a [[u32; 4]],
+    pub fixed: &'a [[bool; 3]],
+    pub forces: &'a [[f64; 3]],
+    pub young_mpa: f64,
+    pub poisson: f64,
+}
+
+fn gather(field: &[[f64; 3]], tet: [u32; 4]) -> [[f64; 3]; 4] {
+    [
+        field[tet[0] as usize],
+        field[tet[1] as usize],
+        field[tet[2] as usize],
+        field[tet[3] as usize],
+    ]
+}
+
+// Recompute shape gradients from coordinates. No global matrix, element
+// stiffness matrices or per-element gradient cache are needed.
+#[derive(Clone, Copy)]
+struct Matrix<'a> {
+    problem: Problem<'a>,
+    inverse_diagonal: &'a [[f64; 3]],
+    lambda: f64,
+    mu: f64,
+}
+
+impl Matrix<'_> {
+    fn assemble(
+        &self,
+        x: &[[f64; 3]],
+        forces: &mut [[f64; 3]],
+        mut stresses: Option<&mut [[f64; 6]]>,
+    ) {
+        forces.fill([0.0; 3]);
+        for e in 0..self.problem.tets.len() {
+            let tet = self.problem.tets[e];
+            let (v, g) = kernel::gradients(gather(self.problem.nodes, tet));
+            let strain = kernel::strain(g, gather(x, tet));
+            let stress = kernel::stress(strain, self.lambda, self.mu);
+            if let Some(output) = stresses.as_mut() {
+                output[e] = stress;
+            }
+            let local = kernel::internal_forces(g, stress, v);
+            for a in 0..4 {
+                let i = tet[a] as usize;
+                for k in 0..3 {
+                    forces[i][k] += local[a][k];
+                }
+            }
+        }
+    }
+}
+
+impl pcg::Operator for Matrix<'_> {
+    fn apply(&self, x: &[[f64; 3]], y: &mut [[f64; 3]]) {
+        self.assemble(x, y, None);
+        for i in 0..y.len() {
+            for k in 0..3 {
+                if self.problem.fixed[i][k] {
+                    y[i][k] = 0.0;
+                }
+            }
+        }
+    }
+
+    fn precondition(&self, r: &[[f64; 3]], z: &mut [[f64; 3]]) {
+        for i in 0..r.len() {
+            for k in 0..3 {
+                z[i][k] = self.inverse_diagonal[i][k] * r[i][k];
+            }
+        }
+    }
+
+    fn progress(&self, _iteration: usize, _relative: f64) -> bool {
+        true
+    }
+}
+
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+impl Problem<'_> {
+    // Check that the rows [axis, (point - origin) x axis] span all six
+    // rigid modes. Normalize lengths so changing units does not change rank.
+    fn restrained(&self) -> bool {
+        let origin = self.nodes[0];
+        let mut scale: f64 = 0.0;
+        for point in self.nodes {
+            for k in 0..3 {
+                scale = scale.max((point[k] - origin[k]).abs());
+            }
+        }
+        let mut basis = [[0.0; 6]; 6];
+        let mut rank = 0;
+        for i in 0..self.nodes.len() {
+            for k in 0..3 {
+                if !self.fixed[i][k] {
+                    continue;
+                }
+                let mut row = [0.0; 6];
+                let a = (k + 1) % 3;
+                let b = (k + 2) % 3;
+                row[k] = 1.0;
+                row[a + 3] = (self.nodes[i][b] - origin[b]) / scale;
+                row[b + 3] = -(self.nodes[i][a] - origin[a]) / scale;
+                for _ in 0..2 {
+                    for direction in &basis[..rank] {
+                        let mut projection = 0.0;
+                        for c in 0..6 {
+                            projection += row[c] * direction[c];
+                        }
+                        for c in 0..6 {
+                            row[c] -= projection * direction[c];
+                        }
+                    }
+                }
+                let mut norm2 = 0.0;
+                for value in row {
+                    norm2 += value * value;
+                }
+                if norm2 > 1e-20 {
+                    let norm = norm2.sqrt();
+                    for c in 0..6 {
+                        basis[rank][c] = row[c] / norm;
+                    }
+                    rank += 1;
+                    if rank == 6 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn diagonal(&self, lambda: f64, mu: f64) -> Result<Vec<[f64; 3]>, &'static str> {
+        let n = self.nodes.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        let mut diagonal = vec![[0.0; 3]; n];
+        for e in 0..self.tets.len() {
+            let tet = self.tets[e];
+            for index in tet {
+                if index as usize >= n {
+                    return Err("tetrahedron index outside node array");
+                }
+            }
+            let (v, g) = kernel::gradients(gather(self.nodes, tet));
+            if !v.is_finite() || v <= 0.0 {
+                return Err("inverted, degenerate or nonfinite tetrahedron");
+            }
+            let first = root(&mut parent, tet[0] as usize);
+            for a in 0..4 {
+                let i = tet[a] as usize;
+                let other = root(&mut parent, i);
+                parent[other] = first;
+                let block = kernel::block(g[a], g[a], v, lambda, mu);
+                for k in 0..3 {
+                    diagonal[i][k] += block[k][k];
+                }
+            }
+        }
+        let first = root(&mut parent, 0);
+        for i in 0..n {
+            if root(&mut parent, i) != first {
+                return Err("serial solver requires a single connected mesh with no unused nodes");
+            }
+            for k in 0..3 {
+                let d = diagonal[i][k];
+                if !d.is_finite() || d <= 0.0 || !(1.0 / d).is_finite() {
+                    return Err("invalid diagonal stiffness");
+                }
+                diagonal[i][k] = if self.fixed[i][k] { 0.0 } else { 1.0 / d };
+            }
+        }
+        if !self.restrained() {
+            return Err("supports leave a free rigid translation or rotation");
+        }
+        Ok(diagonal)
+    }
+
+    /// Prescribe displacements in the fixed entries of x (normally zero).
+    /// The free entries are solved from scratch. Reactions include the effect
+    /// of loads applied at supports and vanish on free components. Read the
+    /// output fields only on PCG status 0. The return tuple follows pcg::pcg.
+    pub fn solve(
+        &self,
+        x: &mut [[f64; 3]],
+        reactions: &mut [[f64; 3]],
+        stresses: &mut [[f64; 6]],
+        rtol: f64,
+        max_iter: usize,
+    ) -> Result<(usize, f64, u8), &'static str> {
+        let n = self.nodes.len();
+        if n == 0
+            || self.tets.is_empty()
+            || self.fixed.len() != n
+            || self.forces.len() != n
+            || x.len() != n
+            || reactions.len() != n
+            || stresses.len() != self.tets.len()
+        {
+            return Err("empty mesh or inconsistent field lengths");
+        }
+        if !self.young_mpa.is_finite()
+            || self.young_mpa <= 0.0
+            || !(self.poisson > -1.0 && self.poisson < 0.5)
+        {
+            return Err("require finite E > 0 and -1 < nu < 0.5");
+        }
+        if !(1e-14..=1e-2).contains(&rtol) || max_iter == 0 {
+            return Err("require 1e-14 <= tolerance <= 1e-2 and positive iteration limit");
+        }
+        let (lambda, mu) = kernel::lame(self.young_mpa, self.poisson);
+        let diagonal = self.diagonal(lambda, mu)?;
+        let matrix = Matrix {
+            problem: *self,
+            inverse_diagonal: &diagonal,
+            lambda,
+            mu,
+        };
+        let mut has_prescribed = false;
+        let mut has_load = false;
+        for i in 0..n {
+            for k in 0..3 {
+                if !self.forces[i][k].is_finite() || !self.nodes[i][k].is_finite() {
+                    return Err("nonfinite coordinate or nodal force");
+                }
+                if self.fixed[i][k] {
+                    if !x[i][k].is_finite() {
+                        return Err("nonfinite prescribed displacement");
+                    }
+                    if x[i][k] != 0.0 {
+                        has_prescribed = true;
+                    }
+                } else {
+                    if self.forces[i][k] != 0.0 {
+                        has_load = true;
+                    }
+                    x[i][k] = 0.0;
+                }
+            }
+        }
+        if !has_prescribed && !has_load {
+            return Err("apply a nonzero force on a free direction or prescribe a displacement");
+        }
+
+        // Reuse the reaction buffer for the reduced rhs f_free - K_fc u_c.
+        let mut prescribed = Vec::new();
+        if has_prescribed {
+            matrix.assemble(x, reactions, None);
+            prescribed = x.to_vec();
+            x.fill([0.0; 3]);
+        } else {
+            reactions.fill([0.0; 3]);
+        }
+        for i in 0..n {
+            for k in 0..3 {
+                reactions[i][k] = if self.fixed[i][k] {
+                    0.0
+                } else {
+                    self.forces[i][k] - reactions[i][k]
+                };
+            }
+        }
+        let result = pcg::pcg(&matrix, reactions, x, rtol, max_iter);
+        if has_prescribed {
+            for i in 0..n {
+                for k in 0..3 {
+                    if self.fixed[i][k] {
+                        x[i][k] = prescribed[i][k];
+                    }
+                }
+            }
+        }
+        if result.2 == 0 {
+            matrix.assemble(x, reactions, Some(stresses));
+            for i in 0..n {
+                for k in 0..3 {
+                    reactions[i][k] = if self.fixed[i][k] {
+                        reactions[i][k] - self.forces[i][k]
+                    } else {
+                        0.0
+                    };
+                    if !reactions[i][k].is_finite() || !x[i][k].is_finite() {
+                        return Err("nonfinite reaction or displacement");
+                    }
+                }
+            }
+            for tensor in stresses.iter() {
+                for &value in tensor {
+                    if !value.is_finite() {
+                        return Err("nonfinite element stress");
+                    }
+                }
+            }
+        }
+        Ok(result)
+    }
+}
