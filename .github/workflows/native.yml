@@ -16,6 +16,7 @@ concurrency:
 
 env:
   RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_BUILD_JOBS: "4"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -61,13 +62,20 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
 
-      - name: Check the Rattle and Rust example
-        if: runner.os == 'macOS'
-        run: tools/rattle/test
-
-      - name: Compile and run the shared solver with Rattle
-        if: runner.os == 'macOS'
-        run: tools/rattle/rattle-mac crates/core/src/main.rt
+      # Match Rattle numerics for PRs and dispatch. Push builds only run on main.
+      - name: Enable the preview compiler for trusted source
+        id: rattle
+        if: >-
+          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+           github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+        run: |
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            tools/rattle/test
+          fi
+          echo 'flag=--with-rattle' >> "$GITHUB_OUTPUT"
 
       - name: Test the workspace
         run: cargo test --workspace --locked
@@ -94,7 +102,7 @@ jobs:
       - name: Build locked releases and solve examples from the extracted package
         run: |
           python -m pip install --only-binary=:all: --require-hashes -r packaging/requirements.txt
-          python packaging/package.py --check-cad
+          python packaging/package.py --check-cad ${{ steps.rattle.outputs.flag }}
 
       - name: Upload the portable archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

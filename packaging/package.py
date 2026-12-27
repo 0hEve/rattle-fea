@@ -1,15 +1,18 @@
-"""Build the three native binaries and stage only distributable files."""
+"""Package the desktop, CLI, MCP server and optional standalone Rattle solver."""
 
 import argparse
+import contextlib
 import filecmp
 import gzip
 import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -19,6 +22,7 @@ import resvg_py
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+FOUNDATION = ROOT / "tools/rattle/foundation/check.py"
 PLATFORMS = {
     "aarch64-apple-darwin": "macos-arm64",
     "x86_64-pc-windows-msvc": "windows-x64",
@@ -27,11 +31,17 @@ PLATFORMS = {
 # Keep an explicit list. Local models and generated results can coexist with
 # the project examples and must never be shipped by a recursive directory copy.
 EXAMPLES = (
+    "axial-1m.json",
     "bar.json",
     "beam.json",
     "bar-step.json",
     "bar-stl.json",
     "plate.json",
+    "plate-local.json",
+    "plate-fine.json",
+    "bracket/bracket.json",
+    "bracket/bracket-fine.json",
+    "bracket/bracket.step",
     "cad/bar.step",
     "cad/bar.stl",
     "cad/plate.step",
@@ -122,10 +132,7 @@ def stage(release, folder, platform, version):
     shutil.copy(HERE / "GETTING_STARTED.txt", folder)
     shutil.copy(ROOT / "tools/install-gmsh.py", folder)
     examples = ROOT / "examples"
-    files = EXAMPLES
-    if (examples / "bracket/bracket.json").is_file():
-        files += ("bracket/bracket.json", "bracket/bracket.step")
-    for name in files:
+    for name in EXAMPLES:
         source = examples / name
         if source.resolve() != source:
             raise SystemExit(f"Refusing a linked example: {name}")
@@ -143,6 +150,16 @@ def stage(release, folder, platform, version):
         shutil.copy(desktop, folder)
         if platform == "linux-x64":
             (folder / "rattle-fea.png").write_bytes(png(512))
+
+
+def stage_rattle(folder, platform):
+    solver = folder / ("rattle-native.exe" if platform == "windows-x64" else "rattle-native")
+    if platform == "macos-arm64":
+        run("tools/rattle/rattle-mac", "crates/core/src/main.rt", "-o", solver)
+    else:
+        run(sys.executable, "-I", FOUNDATION, "-o", solver)
+    shutil.copy(HERE / "RATTLE-NOTICES.txt", folder)
+    return solver.name
 
 
 def mode(file):
@@ -270,6 +287,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=ROOT / "dist")
     parser.add_argument(
+        "--with-rattle", action="store_true",
+        help="use the pinned preview compiler to include rattle-native (trusted source only)",
+    )
+    parser.add_argument(
         "--check-cad", action="store_true", help="also solve the STEP and STL bars with installed Gmsh"
     )
     args = parser.parse_args()
@@ -289,9 +310,16 @@ def main():
         build(host, work)
         folder = work / f"rattle-fea-{version}-{platform}"
         stage(release, folder, platform, version)
+        solver = stage_rattle(folder, platform) if args.with_rattle else None
         package = archive(folder, platform)
         extracted = verify(package, folder, platform)
         smoke_test(extracted, platform, args.check_cad)
+        if solver:
+            # Reuse the numerical and invalid-mesh checks on the actual extracted binary.
+            checks = runpy.run_path(str(FOUNDATION))
+            with contextlib.chdir(extracted):
+                checks["check_bar"](extracted / solver)
+                checks["check_deck"](extracted / solver)
         print(package.replace(out / package.name))
 
 

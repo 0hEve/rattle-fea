@@ -69,11 +69,9 @@ cargo build --workspace --release --locked
 For desktop development, use `cargo run -p rattle-desktop`. The unbundled
 release binaries are in `target/release/` with Cargo's default settings.
 
-On Apple Silicon, also run `tools/rattle/test` and
-`tools/rattle/rattle-mac crates/core/src/main.rt`. The macOS job
-runs these same checks using the [pinned Rattle MPE compiler](rattle-toolchain.md).
-Rust builds the portable binaries on all three platforms. The separate Rattle
-run checks shared numerical source and supplies no formal proof.
+On Apple Silicon, run `tools/rattle/test` to compare the Rust and Rattle
+examples. To check the standalone solver directly, run
+`tools/rattle/rattle-mac crates/core/src/main.rt` from a trusted checkout.
 
 ## Make a portable package
 
@@ -104,6 +102,34 @@ metadata, extracts the archive and compares each file with its staged copy.
 On macOS it also checks the extracted plist and signature. Native SDK and
 linker versions can still affect binary contents.
 
+## Optional standalone Rattle solver
+
+Run `python packaging/package.py --with-rattle` to add `rattle-native`
+(`rattle-native.exe` on Windows) and [runtime notices](../packaging/RATTLE-NOTICES.txt).
+The desktop, `rattle` and `rattle-mcp` still use the accelerated Rust host.
+The extra binary runs the serial [Rattle solver](../crates/core/src/main.rt).
+It takes a prepared Tet4 mesh through `--stdin`. Use `rattle solve` for
+large studies such as `examples/axial-1m.json` and the fine CAD examples.
+
+Use trusted source and inputs only. Both preview compilers use `--unproved`
+and provide no formal proof. The build downloads and verifies the pinned
+toolchain for your platform. The archive excludes the compiler.
+
+- [Rattle MPE](rattle-toolchain.md) requires Apple Silicon, macOS 13 or later
+  and Xcode Command Line Tools.
+- [Rattle Foundation](rattle-foundation.md) requires Python 3.12 or newer
+  to build. Use x64 Windows 10, 11 or Server 2022 and later, or x86-64 Linux
+  with AVX2.
+
+Run `./rattle-native` or `.\rattle-native.exe` inside the extracted folder
+for an axial check. See the [deck format and mesh limits](cli.md#check-the-standalone-rattle-solver)
+before piping a study into the solver.
+
+CI enables the flag for pushes and manual runs on `main`, and for pull
+requests from owners, members or collaborators using branches in this
+repository. Other runs skip the preview compiler and build the three Rust
+programs. Trusted Mac builds also run the two-compiler example.
+
 ## Optional Gmsh
 
 The portable packages exclude Gmsh. To mesh STEP and STL models, install
@@ -121,20 +147,21 @@ executable path printed by the installer to select that installation.
 See the [CAD guide](cad.md) for lookup order and mesh settings.
 
 To reproduce the CI checks after installation, run the following from the
-repository root in the packaging environment.
+repository root in the packaging environment. Omit `--with-rattle` to test
+CAD without the preview compiler.
 
 ```sh
 python -I tools/test_install_gmsh.py
 cargo test --locked -p rattle-core --test cad -- --ignored
 cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
-python packaging/package.py --check-cad
+python packaging/package.py --check-cad --with-rattle
 ```
 
 ## What a successful job verifies
 
 Each native runner tests the locked workspace, installs Gmsh, exercises STEP
 and STL import and checks the end faces and solutions of both CAD bars.
-Before uploading, the packager extracts the archive and runs all three programs.
+Before uploading, the packager extracts the archive and runs each program.
 
 - The desktop must accept `--help` and reject an unknown option. Both checks
   use process exit codes so they also work with the Windows GUI executable.
@@ -143,6 +170,8 @@ Before uploading, the packager extracts the archive and runs all three programs.
 - The packager launches `rattle-mcp` with the extracted examples directory
   as its root. It sends `study_open` and `job` over JSON-RPC on standard
   input and checks the completed bar solution from the same job.
+- With `--with-rattle`, the extracted solver must pass the built-in axial bar
+  and [mixed-load mesh and invalid input checks](rattle-foundation.md#build-and-test).
 
 Each bar must meet its residual target and reproduce 0.005 mm extension,
 10 MPa peak von Mises stress and a −1,000 N X reaction within the
