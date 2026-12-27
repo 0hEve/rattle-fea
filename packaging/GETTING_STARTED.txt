@@ -57,9 +57,16 @@ results before making engineering decisions.
 Connect an agent
 ----------------
 
-Set the client's local stdio server command to the absolute path of rattle-mcp
-(rattle-mcp.exe on Windows). Pass --root and the absolute path of an existing
-folder containing only studies the client may access as two separate arguments.
+Run one command in the extracted folder to use the bundled studies.
+
+    macOS or Linux      ./rattle-mcp --print-config --root examples
+    Windows PowerShell  .\rattle-mcp.exe --print-config --root examples
+
+Review the JSON and add the rattle-fea entry under mcpServers in your
+client's local stdio settings. The command prints absolute paths and exits
+without changing any settings. For your own studies, replace examples with
+an existing folder containing only files the agent may read and write.
+Quote paths with spaces, such as "My Studies".
 
 Current MCP setup, CLI instructions and examples
 https://github.com/0hEve/rattle-fea/blob/main/docs/mcp.md

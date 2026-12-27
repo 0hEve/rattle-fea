@@ -47,6 +47,11 @@ impl Workspace {
         Ok(Self(roots))
     }
 
+    /// Absolute paths as supplied, before canonicalization adds Windows verbatim prefixes.
+    pub fn requested_roots(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().map(|root| root.requested.as_path())
+    }
+
     pub fn resolve(&self, path: &Path, base: Option<&Path>) -> Result<PathBuf> {
         ensure!(
             path.to_str().is_some_and(|s| !s.is_empty()
