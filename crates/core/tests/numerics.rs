@@ -1,11 +1,7 @@
 use rattle_core::kernel::{block, gradients, internal_forces, lame, strain, stress, von_mises};
 use rattle_core::pcg::{self, Operator};
-use rattle_core::{kernel, V3};
+use rattle_core::{serial, V3};
 use std::cell::Cell;
-
-// The standalone Rattle entry point and these Rust tests load the same source.
-#[path = "../src/serial.rt"]
-mod serial;
 
 const SKEW: [V3; 4] = [
     [5.0, -4.0, 3.0],

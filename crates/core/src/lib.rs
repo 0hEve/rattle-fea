@@ -3,6 +3,22 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
+/// Compensated summation keeps small contributions on strongly graded meshes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sum {
+    pub(crate) value: f64,
+    correction: f64,
+}
+
+impl Sum {
+    pub(crate) fn add(&mut self, x: f64) {
+        let y = x - self.correction;
+        let next = self.value + y;
+        self.correction = (next - self.value) - y;
+        self.value = next;
+    }
+}
+
 pub type V3 = [f64; 3];
 /// Symmetric stress tensor, xx yy zz xy yz zx.
 pub type Tensor = [f64; 6];
@@ -211,6 +227,8 @@ pub mod kernel;
 pub mod mesh;
 #[path = "pcg.rt"]
 pub mod pcg;
+#[path = "serial.rt"]
+pub mod serial;
 pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
