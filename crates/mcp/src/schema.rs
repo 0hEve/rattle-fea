@@ -210,13 +210,14 @@ fn definitions() -> Vec<Value> {
         &["face", "size_mm", "distance_mm"],
     );
     let mut face_sizes = array(face_size, 0, rattle_core::MAX_FACE_SIZES);
-    face_sizes["description"] = json!("Replace local STEP/STL sizes, or clear with []. Use each current face ID once. Set min_size_mm <= size_mm < global size_mm. Spacing returns to the global target at distance_mm. Overlaps use the smallest target. A changed STL feature angle clears inherited sizes.");
+    face_sizes["description"] = json!("Replace local STEP/STL sizes, or clear with []. Use each current face ID once. Set min_size_mm <= size_mm < global size_mm. Spacing returns to the global target at distance_mm. Overlaps use the smallest target. Changing the STL feature angle or split_stl_planes clears inherited sizes.");
     let mesh = object(
         json!({
             "size_mm":positive,"min_size_mm":nullable(positive.clone()),
             "face_sizes":face_sizes,
             "divisions":nullable(array(integer(1,rattle_core::MAX_NODES as u64),3,3)),
             "curvature_samples":integer(0,rattle_core::MAX_NODES as u64),"feature_angle_deg":{"type":"number","exclusiveMinimum":0,"maximum":180},"optimize":boolean,
+            "split_stl_planes":{"type":"boolean","default":false,"description":"STL only. Separate flat faces from adjoining fillets. Changing this can renumber faces. Inspect faces again before assigning supports, loads or local sizes."},
             "max_nodes":integer(1,rattle_core::MAX_NODES as u64)
         }),
         &[],
