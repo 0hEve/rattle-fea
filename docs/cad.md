@@ -6,7 +6,8 @@ produce a single connected mesh of first-order tetrahedra in millimetres.
 
 ## Install Gmsh
 
-Download the native [Gmsh CLI or SDK](https://gmsh.info/#Download) for your platform.
+Use the [per-user Gmsh installer](install-gmsh.md) or download the native
+[Gmsh CLI or SDK](https://gmsh.info/#Download) for your platform.
 Use a build with OpenCASCADE and HXT. Keep the executable with its support libraries.
 Gmsh runs locally as a separate process. The block mesher does not need it.
 
@@ -32,8 +33,10 @@ The native macOS ARM64 SDKs used for import tests were Gmsh 5.0.0 with OpenCASCA
 
 ## Choose a file and settings
 
-These are geometry values for a study. Paths are resolved from the caller's working
-directory. Use an absolute path when the desktop or MCP server runs elsewhere.
+Relative geometry paths in saved JSON resolve from the study file's directory.
+For geometry passed directly to [MCP](mcp.md), relative paths use the first
+`--root` directory, which defaults to the server's working directory. The examples
+below assume the study or first root is at the repository root.
 
 ```json
 {"kind":"step","path":"examples/cad/plate.step"}
@@ -75,6 +78,36 @@ volume, checks the surface and volume node counts, and checks the binary node
 count before allocating the final node array. The node limit does not bound
 Gmsh's temporary memory. If the limit is exceeded, check the units first, then
 increase the target or minimum spacing.
+
+## Check mesh resolution
+
+A small solver residual measures equilibrium on the current mesh. To check
+accuracy, refine the mesh and compare the displacement or stress you care
+about at the same physical location. [These convergence examples](convergence.md)
+show how to compare bending and pressure results.
+
+* **Geometry discrepancy.** If the volume or total surface area differs by
+  more than 2% in either direction, the warning lists the mesh value first,
+  the source value second and the signed percentage relative to the source.
+  The reference is the imported STEP solid or the scaled STL shell before
+  remeshing. Reduce `size_mm`, lower or clear `min_size_mm` and increase
+  `curvature_samples` for curves. A high minimum can prevent curvature
+  refinement. Check individual loaded faces too. Local errors can cancel
+  in the totals.
+* **Thin spans.** A CAD solid whose shortest axis-aligned bounding-box span
+  is below three times the global `size_mm` triggers a bending warning.
+  This heuristic can miss angled or local thin walls. [Local sizing](local-sizing.md)
+  can refine a particular face while leaving other regions coarse. The geometry
+  check uses the resulting mesh, and the span check keeps the global target.
+  Blocks warn when any axis has three or fewer cells. Inspect the layers
+  through the thickness and compare deflections after refinement.
+* **Element shape.** A minimum tetrahedron mean ratio below 0.1 triggers a
+  quality warning. A regular tetrahedron scores 1 and a flat one approaches 0.
+  Inspect distorted elements. For blocks, increase divisions along the axis
+  with the largest cell spacing.
+
+These warnings appear on the mesh and in the solve summary. They leave the
+mesh and loads unchanged. Passing the checks does not establish convergence.
 
 ## Inspect the selection
 
@@ -126,13 +159,19 @@ The [original examples](../examples/cad) make useful inspection checks.
 
 ## Reproduce the checks
 
-With the repository root as the current directory and Gmsh configured, run the
-small native imports and malformed-input tests with the following commands.
+With the repository root as the current directory and Gmsh configured, run
+the small native imports, STEP unit checks and malformed-input tests.
 
 ```sh
+cargo test --locked -p rattle-core --lib cad:: -- --include-ignored
 cargo test --locked -p rattle-core --test cad -- --include-ignored
-cargo test --locked -p rattle-core --lib cad::units -- --include-ignored
 ```
+
+The first command generates a STEP cylinder with a 2 mm radius and a 20 mm
+height, a 150 × 5 × 2.5 mm beam and a thin sheet in temporary directories.
+With Gmsh 5.0.0, setting both the target and minimum to 4 mm gives about
+169 mm³ of mesh volume for the 251 mm³ cylinder. The beam retains its
+volume at a 4 mm target, yet the 2.5 mm span still warrants a refinement check.
 
 The optional dense bar test requests 0.19 mm spacing. Allow several GiB of
 available memory. It checks the volume, face areas and connectivity near the

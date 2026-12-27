@@ -52,6 +52,27 @@ fn check_the_resultant_vector_even_if_each_component_is_small() {
 }
 
 #[test]
+fn three_cells_and_distorted_cells_warn_independently_before_and_after_solving() {
+    for (divisions, expected) in [([30, 3, 3], "bending"), ([10, 4, 4], "quality")] {
+        let (mut study, mesh) = block([150., 5., 2.5], divisions);
+        study.solver = SolveOptions::default();
+        study.material.young_mpa = 70_000.;
+        study.material.poisson = 0.;
+        study.loads = vec![Load::Force {
+            face: "x+".into(),
+            total_n: [0., -5., 0.],
+        }];
+        assert_eq!(mesh.warnings.len(), 1);
+        assert!(mesh.warnings[0].contains(expected));
+        let solution = run(&mesh, &study);
+        assert_eq!(solution.summary.warnings, mesh.warnings);
+        let stats = mesh_stats(&mesh).unwrap();
+        assert_eq!(stats.min_quality < 0.1, expected == "quality");
+        assert_eq!(stats.warnings, mesh.warnings);
+    }
+}
+
+#[test]
 fn tensile_bar_with_extra_load_applied_directly_on_clamp() {
     let (mut s, m) = block([100., 10., 10.], [20, 2, 2]);
     s.material.poisson = 0.;
@@ -283,8 +304,11 @@ fn thin_block_warns_on_local_compression_despite_small_overall_motion() {
     near(solution.summary.max_displacement_mm, 1.2, 1e-8);
     near(solution.displacement.last().unwrap()[2], -1.2, 1e-8);
     let warnings = &solution.summary.warnings;
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("120.000% at element ") && warnings[0].contains("small-strain"));
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("bending")));
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("120.000% at element ") && w.contains("small-strain")));
 }
 
 #[test]

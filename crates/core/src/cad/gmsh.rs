@@ -13,6 +13,33 @@ pub(super) enum Source {
     Stl { volume: f64, area: f64 },
 }
 
+pub(super) struct SourceMeasures {
+    pub volume_mm3: f64,
+    pub area_mm2: f64,
+    pub shortest_span_mm: f64,
+}
+
+pub(super) fn source_measures(text: &str) -> Result<SourceMeasures> {
+    let mut fields = text.split_whitespace();
+    let mut next = || {
+        fields
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.)
+            .context("Invalid or missing Gmsh source measurement")
+    };
+    let measures = SourceMeasures {
+        volume_mm3: next()?,
+        area_mm2: next()?,
+        shortest_span_mm: next()?,
+    };
+    ensure!(
+        fields.next().is_none(),
+        "Unexpected Gmsh source measurements"
+    );
+    Ok(measures)
+}
+
 fn executable(path: &Path) -> bool {
     if !path.is_absolute() || !path.is_file() {
         return false;
@@ -49,7 +76,7 @@ fn sdk_bin() -> Option<PathBuf> {
     }
 }
 
-fn locate() -> Result<PathBuf> {
+pub(super) fn locate() -> Result<PathBuf> {
     if let Some(path) = env::var_os("RATTLE_GMSH") {
         let path = PathBuf::from(path);
         ensure!(
@@ -107,7 +134,8 @@ Merge "skin.msh";
 ClassifySurfaces{{{:e} * Pi / 180, 1, {}, Pi}};
 CreateGeometry;
 Surface Loop(1) = Surface{{:}};
-Volume(1) = {{1}};"#, settings.feature_angle_deg, u8::from(split)),
+Volume(1) = {{1}};
+volumes() = Volume{{:}};"#, settings.feature_angle_deg, u8::from(split)),
     };
     // Reject grossly oversized requests before allocating a fine surface mesh.
     // The exact limit is also enforced after each stage and by the MSH reader.
@@ -122,6 +150,9 @@ EndIf
 If (volume > 4 * limit * h^3 || area > 8 * limit * h^2)
   Error("Requested size is too fine for max_nodes=%g. Increase size_mm or check the units.", limit);
 EndIf
+bb() = BoundingBox Volume{{volumes(0)}};
+span = Min(bb(3)-bb(0), Min(bb(4)-bb(1), bb(5)-bb(2)));
+Printf("%.17g %.17g %.17g", volume, area, span) > "source.txt";
 Mesh.MeshSizeMax = h;
 Mesh.MeshSizeMin = {min:e};
 Mesh.MeshSizeFromCurvature = {curvature};
@@ -217,7 +248,7 @@ pub(super) fn run(
     source: Source,
     settings: &MeshSettings,
     fields: &str,
-) -> Result<Vec<String>> {
+) -> Result<(SourceMeasures, Vec<String>)> {
     let kind = match source {
         Source::Step => "STEP",
         Source::Stl { .. } => "STL",
@@ -249,5 +280,8 @@ pub(super) fn run(
             .filter(|l| l.starts_with("Warning"))
             .map(str::to_owned),
     );
-    Ok(warnings)
+    // Keep measurements separate from the bounded, potentially noisy diagnostic log.
+    let text = fs::read_to_string(work.join("source.txt"))
+        .context("Gmsh did not report source measurements")?;
+    Ok((source_measures(&text)?, warnings))
 }
