@@ -203,7 +203,7 @@ python -I tools/test_install_gmsh.py
 cargo test --locked -p rattle-core --test cad -- --ignored
 cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
 cargo test --locked -p rattle-mcp -- --ignored --skip million_node --test-threads=1
-python packaging/package.py --check-cad --with-rattle
+python packaging/package.py --check-cad --check-scale --with-rattle
 ```
 
 ## What a successful job verifies
@@ -218,6 +218,10 @@ Before uploading, the packager extracts the archive and runs each program.
   CAD bars and the [pressurized sphere](convergence.md#optional-pressurized-sphere).
   The sphere checks outward motion, projected loads, support reactions and
   moment balance with three separate symmetry planes.
+- CI also passes `--check-scale` to solve the [million-node cantilever](performance.md#check-million-node-bending)
+  with the extracted CLI. It checks the node and element counts, residual,
+  force and moment balance, bending direction and mean tip displacement.
+  Leave this flag off to package locally without the large solve.
 - The packager runs `rattle-mcp --print-config --root examples`, verifies
   both absolute paths and uses that configuration from a different working
   directory. It checks tool discovery, point selection and weighted mean

@@ -35,6 +35,7 @@ PLATFORMS = {
 # the project examples and must never be shipped by a recursive directory copy.
 EXAMPLES = (
     "axial-1m.json",
+    "cantilever-1m.json",
     "bar.json",
     "beam.json",
     "bar-step.json",
@@ -239,6 +240,27 @@ def check_bar(source, result, tolerance):
     print(f"{source} passed the axial check.")
 
 
+def check_cantilever(report):
+    """Exercise all three million displacement components in the extracted build."""
+    mesh, result = report["mesh"], report["summary"]
+    # Uniform traction on the end face gives 2U = Fz * area-mean tip motion.
+    # Allow for shear, the three-dimensional clamp and Tet4 discretization.
+    force = -1000.0
+    tip = 2 * result["strain_energy_n_mm"] / force
+    estimate = force * 624**3 / (3 * 200000 * (39**4 / 12))
+    if not (
+        (mesh["nodes"], mesh["elements"]) == (1_000_000, 5_694_624)
+        and 0 <= result["relative_residual"] <= report["solver"]["relative_tolerance"] <= 1e-8
+        and math.dist(result["applied_n"], [0, 0, force]) < 1e-6
+        and math.dist(result["reaction_n"], [0, 0, -force]) < 1e-3
+        and math.hypot(*result["imbalance_moment_n_mm"]) < 0.1
+        and abs(tip / estimate - 1) <= 0.02
+        and result["max_displacement_vector_mm"][2] <= tip
+    ):
+        raise SystemExit(f"Packaged cantilever failed the million-node check: {result}")
+    print(f"Packaged CLI passed 1,000,000-node bending with mean tip Z {tip:.6f} mm.")
+
+
 def check_sphere(report):
     """Test pressure direction and three different symmetry restraints on a curved STEP part."""
     result = report["summary"]
@@ -310,8 +332,12 @@ def smoke_mcp(server, examples):
             }
             if required - tools.keys():
                 raise SystemExit(f"Missing packaged MCP tools: {sorted(required - tools.keys())}")
-            if "point_mm" not in tools["faces"] or "include_means" not in tools["probe"]:
-                raise SystemExit("Packaged MCP server lacks point selection or weighted means")
+            for name, field in (
+                ("faces", "point_mm"), ("results", "point_mm"),
+                ("probe", "include_means"), ("view", "section"),
+            ):
+                if field not in tools[name]:
+                    raise SystemExit(f"Packaged MCP server lacks {name}.{field}")
             continue
         if reply["result"].get("isError") is not False:
             raise SystemExit(f"Unexpected MCP tool error: {reply}")
@@ -324,7 +350,7 @@ def smoke_mcp(server, examples):
     check_bar("Packaged MCP bar.json", job["summary"], opened["solver"]["relative_tolerance"])
 
 
-def smoke_test(folder, platform, check_cad):
+def smoke_test(folder, platform, check_cad, check_scale):
     suffix = ".exe" if platform == "windows-x64" else ""
     desktop = folder / ("rattle-desktop" + suffix)
     if platform == "macos-arm64":
@@ -352,6 +378,8 @@ def smoke_test(folder, platform, check_cad):
         check_bar(f"Packaged CLI {study}", report["summary"], report["solver"]["relative_tolerance"])
     if check_cad:
         check_sphere(solve("sphere/sphere.json"))
+    if check_scale:
+        check_cantilever(solve("cantilever-1m.json"))
     smoke_mcp(folder / ("rattle-mcp" + suffix), folder / "examples")
 
 
@@ -364,6 +392,9 @@ def main():
     )
     parser.add_argument(
         "--check-cad", action="store_true", help="also solve the CAD bars and pressurized sphere with Gmsh"
+    )
+    parser.add_argument(
+        "--check-scale", action="store_true", help="also solve the million-node bending example"
     )
     args = parser.parse_args()
     out = args.out_dir.resolve()
@@ -387,7 +418,7 @@ def main():
         solver = stage_rattle(folder, platform) if args.with_rattle else None
         package = archive(folder, platform)
         extracted = verify(package, folder, platform)
-        smoke_test(extracted, platform, args.check_cad)
+        smoke_test(extracted, platform, args.check_cad, args.check_scale)
         if solver:
             # Reuse the numerical and invalid-mesh checks on the actual extracted binary.
             checks = runpy.run_path(str(FOUNDATION))

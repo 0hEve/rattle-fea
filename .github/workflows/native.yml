@@ -146,7 +146,7 @@ jobs:
       - name: Build locked releases and solve examples from the extracted package
         run: |
           python -m pip install --only-binary=:all: --require-hashes -r packaging/requirements.txt
-          python packaging/package.py --check-cad ${{ steps.rattle.outputs.flag }}
+          python packaging/package.py --check-cad --check-scale ${{ steps.rattle.outputs.flag }}
 
       - name: Upload the portable archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
