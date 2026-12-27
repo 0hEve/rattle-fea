@@ -5,6 +5,7 @@ mod controls;
 mod field;
 mod gpu;
 mod markers;
+mod section;
 mod surface;
 
 use std::sync::{Arc, Mutex};
@@ -57,6 +58,7 @@ pub struct Viewport {
     renderer: Arc<Mutex<Renderer>>,
     cache: Option<Cache>,
     camera: Camera,
+    section: section::Inspector,
     framing: Option<(Vec2, f64, bool, bool)>,
 }
 
@@ -69,6 +71,7 @@ impl Viewport {
     /// Restore the initial oblique view and frame the model.
     pub fn reset(&mut self) {
         self.camera = Camera::default();
+        self.section = section::Inspector::default();
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
@@ -162,7 +165,9 @@ impl Viewport {
         };
         let draw_slot = painter.add(Shape::Noop);
         let camera = &mut self.camera;
-        let mut over_controls = controls::navigation(ui, &painter, rect, camera);
+        let mut over_controls =
+            controls::navigation(ui, &painter, rect, camera, &mut self.section.open);
+        self.section.show(ui.ctx(), &scene);
         if let Some(plot) = plot {
             let legend = plot.bounds(rect, warp, scene.outline);
             ui.interact(legend, response.id.with("legend"), Sense::click_and_drag());

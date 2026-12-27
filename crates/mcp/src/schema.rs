@@ -109,9 +109,17 @@ fn output(name: &str, required: &[&str]) -> Value {
     for key in keys {
         fields[key] = match key {
             "revision" | "total" | "bytes" | "count" | "offset" | "iteration" | "face_count"
-            | "constraint_count" | "load_count" | "warning_count" => {
+            | "constraint_count" | "load_count" | "warning_count" | "element_count"
+            | "triangle_count" => {
                 json!({"type":"integer","minimum":0})
             }
+            "axis" => choice(&["x", "y", "z"]),
+            "at_mm" | "area_mm2" | "mean_von_mises_mpa" => json!({"type":"number"}),
+            "min" | "max" if name == "section" => object(
+                json!({"element_id":{"type":"integer","minimum":0}, "von_mises_mpa":{"type":"number"},
+                    "xyz_mm":array(json!({"type":"number"}),3,3)}),
+                &["element_id", "xyz_mm", "von_mises_mpa"],
+            ),
             "rows" | "materials" | "constraints" | "loads" | "warnings" => json!({"type":"array"}),
             "mesh" | "min" | "max" | "material" | "summary" | "mesh_settings" | "solver"
             | "geometry" => json!({"type":"object"}),
@@ -120,7 +128,7 @@ fn output(name: &str, required: &[&str]) -> Value {
             }
             "state" => choice(&["running", "cancelling", "succeeded", "cancelled"]),
             "applied_n" => json!({"type":["array","null"]}),
-            "resultant_n" => array(json!({"type":"number"}), 3, 3),
+            "resultant_n" | "normal" => array(json!({"type":"number"}), 3, 3),
             "relative_residual" => json!({"type":["number","null"]}),
             "next_offset" => json!({"type":["integer","null"]}),
             _ => json!({"type":"string"}),
@@ -232,6 +240,9 @@ fn definitions() -> Vec<Value> {
                 "ids":array(count.clone(),1,PAGE_LIMIT)}),&page), &["job_id","table"]), &["job_id","revision","total","rows"],true),
         tool("probe","Min/max, zero-based IDs and locations for a scalar on the whole job or one face. On faces use unique nodes or adjoining tetrahedra. Use field reaction_n for the vector sum resultant_n over restrained nodes on a face or globally.",
             object(json!({"job_id":id,"face":id,"field":choice(&crate::results::fields())}),&["job_id","field"]), &["job_id","revision","min","max"],true),
+        tool("section","Cut solved tetrahedra at an undeformed x, y or z coordinate in mm. Returns area (mm²), area-mean and extreme raw von Mises (MPa), and integrated traction (N) for the positive normal. Coincident faces use the positive side, inward at the upper bound. Look up element_id with results. Check mesh refinement before interpreting forces or peaks.",
+            object(json!({"job_id":id,"axis":choice(&["x","y","z"]),"at_mm":number}), &["job_id","axis","at_mm"]),
+            &["study_id","revision","job_id","axis","at_mm","normal","area_mm2","element_count","triangle_count","mean_von_mises_mpa","min","max","resultant_n"],true),
         tool("write","Save core study_json by study_id + expected_revision. Export vtu, nodes_csv or elements_csv by job_id. Requires a workspace path with matching extension. Existing files require overwrite:true.",
             object(extend(json!({"path":path,"format":choice(&["study_json","vtu","nodes_csv","elements_csv"]),
                 "job_id":id,"overwrite":boolean}),&study), &["path","format"]), &["format","path","bytes"],false),

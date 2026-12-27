@@ -19,6 +19,8 @@ use crate::{
     results, schema, short, Failure, Result,
 };
 
+mod section;
+
 const MAX_STUDIES: usize = 16;
 const MAX_OPEN_NODES: usize = 2 * core::MAX_NODES;
 
@@ -244,6 +246,7 @@ impl Server {
             "job" => self.jobs.get(args)?.status(args, call, false),
             "results" => results::rows(self.jobs.get(args)?, args),
             "probe" => results::probe(self.jobs.get(args)?, args, call),
+            "section" => section::inspect(self.jobs.get(args)?, args),
             "write" => self.write(args, call),
             _ => unreachable!("Only declared tools reach the server"),
         }

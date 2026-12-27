@@ -253,6 +253,7 @@ pub mod kernel;
 pub mod mesh;
 #[path = "pcg.rt"]
 pub mod pcg;
+pub mod section;
 #[path = "serial.rt"]
 pub mod serial;
 pub mod solve;
