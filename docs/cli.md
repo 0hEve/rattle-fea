@@ -69,6 +69,9 @@ Block examples run without Gmsh.
 JSON report is returned. It includes mesh quality, solver settings, backend,
 iteration count, final relative residual, extrema with IDs and undeformed
 locations, applied and reaction resultants, imbalance and strain energy.
+`summary.max_displacement_vector_mm` gives the signed displacement at the
+peak node. `summary.stress_at_max_von_mises_mpa` gives all six stress
+components at the element with the largest equivalent stress.
 Each warning list includes up to four entries of up to 192 UTF-8 bytes.
 A sibling `warnings_truncated` flag marks shortened lists or entries.
 
@@ -121,6 +124,13 @@ without writing millions of rows.
 ```sh
 ./target/release/rattle solve examples/bar.json
 ./target/release/rattle solve examples/axial-1m.json --summary target/axial-1m-results.json
+```
+
+For an automated check of the million-node counts, residual, peak displacement,
+stress components and reaction, run the opt-in release test.
+
+```sh
+cargo test --release --locked -p rattle-cli --test cli million_node_axial_benchmark -- --ignored --nocapture
 ```
 
 | Study | Dimensions (mm) | Cells per axis | Nodes | Tetrahedra | Applied X force (N) |

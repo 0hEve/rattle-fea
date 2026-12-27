@@ -177,10 +177,9 @@ fn inspect_pages_faces_before_selection_and_validate_rejects_bad_studies() {
     );
     failure(run(dir, &["validate", "bar.json"]), "support");
     fs::write(dir.join("bar.json"), BAR.replace("x+", "stale")).unwrap();
-    failure(
-        run(dir, &["solve", "bar.json", "--vtu", "bad.vtu"]),
-        "stale",
-    );
+    failure(run(dir, &["validate", "bar.json"]), "stale");
+    fs::write(dir.join("bar.json"), BAR.replace("5000", "0")).unwrap();
+    failure(run(dir, &["validate", "bar.json"]), "max_iterations");
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
 
@@ -241,11 +240,54 @@ fn validate_and_deck_retain_forces_applied_to_supports() {
     assert!(lines.next().is_none());
 }
 
+fn check_axial_solution(result: &Value, force: f64) {
+    let summary = &result["summary"];
+    let tolerance = result["solver"]["relative_tolerance"].as_f64().unwrap();
+    assert!(summary["relative_residual"].as_f64().unwrap() <= tolerance);
+    assert!((summary["max_displacement_mm"].as_f64().unwrap() - 0.005).abs() < 5e-9);
+    assert!((summary["max_displacement_vector_mm"][0].as_f64().unwrap() - 0.005).abs() < 5e-9);
+    assert_eq!(summary["max_displacement_position_mm"][0], 100.);
+    assert!((summary["max_von_mises_mpa"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    let stress = &summary["stress_at_max_von_mises_mpa"];
+    assert!((stress["xx"].as_f64().unwrap() - 10.).abs() < 1e-5);
+    for component in ["yy", "zz", "xy", "yz", "zx"] {
+        assert!(stress[component].as_f64().unwrap().abs() < 1e-5);
+    }
+    assert!((summary["reaction_n"][0].as_f64().unwrap() + force).abs() < 1e-6 * force);
+    assert!(
+        result["solve_wall_seconds"].as_f64().unwrap()
+            >= summary["solve_seconds"].as_f64().unwrap()
+    );
+}
+
+#[test]
+#[ignore = "allocates a one-million-node mesh and solution"]
+fn million_node_axial_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("block.json"), MILLION).unwrap();
+    let output = run(dir.path(), &["solve", "block.json"]);
+    let report = success(&output);
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(output.stdout.len() < 4096);
+    assert_eq!(report["mesh"]["nodes"], 1_000_000);
+    assert_eq!(report["mesh"]["elements"], 5_821_794);
+    check_axial_solution(&report, 100_000.);
+}
+
 #[test]
 fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
+    fs::write(dir.join("bar.json"), BAR.replace("x+", "stale")).unwrap();
+    failure(
+        run(dir, &["solve", "bar.json", "--vtu", "bad.vtu"]),
+        "stale",
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     fs::write(dir.join("bar.json"), BAR).unwrap();
+    let summary_only = success(&run(dir, &["solve", "bar.json"]));
+    assert_eq!(summary_only["field_export_seconds"], 0.0);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     let output = run(
         dir,
         &[
@@ -268,16 +310,9 @@ fn solve_bar_exports_one_solution_and_keeps_progress_off_stdout() {
     assert!(output.stdout.len() < 4096);
     assert_eq!(result["mesh"]["nodes"], 1025);
     assert_eq!(result["mesh"]["elements"], 3840);
+    assert!(result["field_export_seconds"].as_f64().unwrap() > 0.);
+    check_axial_solution(&result, 1000.);
     let summary = &result["summary"];
-    assert!(summary["relative_residual"].as_f64().unwrap() <= 1e-10);
-    assert!((summary["max_displacement_mm"].as_f64().unwrap() - 0.005).abs() < 5e-9);
-    assert!((summary["max_von_mises_mpa"].as_f64().unwrap() - 10.).abs() < 1e-5);
-    assert!((summary["reaction_n"][0].as_f64().unwrap() + 1000.).abs() < 1e-3);
-    assert_eq!(summary["max_displacement_position_mm"][0], 100.);
-    assert!(
-        result["solve_wall_seconds"].as_f64().unwrap()
-            >= summary["solve_seconds"].as_f64().unwrap()
-    );
     assert!(fs::read_to_string(dir.join("result.vtu"))
         .unwrap()
         .contains(r#"NumberOfPoints="1025" NumberOfCells="3840""#));

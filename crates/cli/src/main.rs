@@ -5,10 +5,10 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, Subcommand};
 use output::{Format, Outputs};
 use rattle_core::{
-    build_mesh, materials, mesh_stats, prepare, solve, Cancel, Geometry, Mesh, Study,
+    build_mesh, materials, mesh_stats, prepare, solve, Cancel, Geometry, Mesh, MeshStats, Study,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fs::File;
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -95,7 +95,16 @@ fn bound_warnings(warnings: &mut Vec<String>) -> bool {
     truncated
 }
 
-fn mesh_study(study: &Study) -> Result<(Mesh, Value)> {
+#[derive(Serialize)]
+struct MeshReport {
+    #[serde(flatten)]
+    stats: MeshStats,
+    warnings_truncated: bool,
+    face_count: usize,
+    mesh_seconds: f64,
+}
+
+fn mesh_study(study: &Study) -> Result<(Mesh, MeshReport)> {
     eprintln!("Meshing geometry");
     let start = Instant::now();
     let mesh = build_mesh(&study.geometry, &study.mesh)?;
@@ -105,11 +114,12 @@ fn mesh_study(study: &Study) -> Result<(Mesh, Value)> {
         "Meshed {} nodes and {} tetrahedra in {seconds:.6} s",
         stats.nodes, stats.elements
     );
-    let truncated = bound_warnings(&mut stats.warnings);
-    let mut report = serde_json::to_value(stats)?;
-    report["warnings_truncated"] = json!(truncated);
-    report["face_count"] = json!(mesh.faces.len());
-    report["mesh_seconds"] = json!(seconds);
+    let report = MeshReport {
+        warnings_truncated: bound_warnings(&mut stats.warnings),
+        stats,
+        face_count: mesh.faces.len(),
+        mesh_seconds: seconds,
+    };
     Ok((mesh, report))
 }
 
@@ -142,19 +152,30 @@ fn solve_study(path: &Path, mut outputs: Outputs) -> Result<()> {
         .nodes
         .get(summary.max_displacement_node)
         .context("invalid peak displacement node")?;
+    let displacement = solution
+        .displacement
+        .get(summary.max_displacement_node)
+        .context("missing peak displacement vector")?;
     let centroid = rattle_core::export::element_centroid_mm(&mesh, summary.max_von_mises_element)?;
+    let [xx, yy, zz, xy, yz, zx] = solution
+        .stress
+        .get(summary.max_von_mises_element)
+        .context("missing peak stress tensor")?;
     let mut report = serde_json::to_value(summary)?;
     report["warnings_truncated"] = json!(truncated);
     report["max_displacement_position_mm"] = json!(position);
+    report["max_displacement_vector_mm"] = json!(displacement);
     report["max_von_mises_centroid_mm"] = json!(centroid);
-    let export = Instant::now();
-    outputs.write_fields(&mesh, &solution)?;
+    report["stress_at_max_von_mises_mpa"] = json!({
+        "xx": xx, "yy": yy, "zz": zz, "xy": xy, "yz": yz, "zx": zx
+    });
+    let export = outputs.write_fields(&mesh, &solution)?;
     let result = json!({
         "mesh": stats,
         "solver": study.solver,
         "summary": report,
         "solve_wall_seconds": solve_wall_seconds,
-        "field_export_seconds": export.elapsed().as_secs_f64()
+        "field_export_seconds": export.as_secs_f64()
     });
     print_json(&result, Some(outputs))
 }
@@ -219,10 +240,13 @@ fn main() -> Result<()> {
         }
         Command::Deck { study } => {
             let study = read_study(&study)?;
-            let (mesh, _) = mesh_study(&study)?;
+            let (mesh, report) = mesh_study(&study)?;
             let boundary = prepare(&mesh, &study)?;
-            for warning in mesh.warnings.iter().chain(&boundary.warnings) {
+            for warning in report.stats.warnings.iter().chain(&boundary.warnings) {
                 eprintln!("Warning: {warning}");
+            }
+            if report.warnings_truncated {
+                eprintln!("Mesh warnings were truncated");
             }
             output::write_deck(io::stdout().lock(), &study, &mesh, &boundary)
         }

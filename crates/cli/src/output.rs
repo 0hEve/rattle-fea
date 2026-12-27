@@ -5,6 +5,7 @@ use rattle_core::{
 };
 use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
 /// One whitespace-delimited record per line for the standalone Rattle reader.
@@ -95,22 +96,27 @@ impl Outputs {
         Ok(Self(files))
     }
 
-    pub fn write_fields(&mut self, mesh: &Mesh, solution: &Solution) -> Result<()> {
+    pub fn write_fields(&mut self, mesh: &Mesh, solution: &Solution) -> Result<Duration> {
+        let mut elapsed = Duration::ZERO;
         for pending in &mut self.0 {
-            if matches!(pending.format, Format::Json) {
-                continue;
-            }
-            eprintln!("Writing {}", pending.path.display());
             let file = pending.file.as_file_mut();
+            let start = Instant::now();
             match pending.format {
                 Format::Vtu => write_vtu(file, mesh, solution),
                 Format::Nodes => write_nodes_csv(file, mesh, solution),
                 Format::Elements => write_elements_csv(file, mesh, solution),
-                Format::Json => unreachable!(),
+                Format::Json => continue,
             }
             .with_context(|| format!("cannot write {}", pending.path.display()))?;
+            let duration = start.elapsed();
+            elapsed += duration;
+            eprintln!(
+                "Staged {} in {:.6} s",
+                pending.path.display(),
+                duration.as_secs_f64()
+            );
         }
-        Ok(())
+        Ok(elapsed)
     }
 
     pub fn publish(mut self, json: &[u8]) -> Result<()> {
