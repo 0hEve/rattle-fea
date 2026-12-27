@@ -19,6 +19,41 @@ tools/rattle/rattle-mac tools/rattle/example/main.rt -o target/residual
 ./target/residual
 ```
 
+## Optimized standalone build
+
+For repeated solves, put `--release` before the source file. The first
+release build downloads an additional 142 MB. To cache those files ahead
+of time, run `tools/rattle/rattle-mac --release --setup`.
+
+```sh
+mkdir -p target
+tools/rattle/rattle-mac --release crates/core/src/main.rt -o target/rattle-release &&
+  target/rattle-release &&
+  target/rattle-release --stdin < tools/rattle/foundation/mixed-tet.txt
+```
+
+The built-in axial check should report 0.005 mm tip motion, a −1000 N X
+reaction and 10 MPa axial stress. The mixed-load case should return stress
+components `24 30 36 42 48 54` MPa to rounding error.
+
+The pinned compiler rejects native ARM64 `object -O3`. Release mode follows
+[MPE's experimental `--unproved-o3` route](https://github.com/punnerud/rattle-mpe/blob/bd47722632181c559a14b83027a2ad6f332b5c89/rattle/tools/rattle-mac/README.md#commands).
+Rattle writes its intermediate representation (MIR) for the application and
+seven library crates. MPE's Python helper translates it to LLVM and Apple
+Clang compiles it at `-O3`. This uses the Xcode Command Line Tools, tested
+with Python 3.9.6 and Apple Clang 21.0.0 on macOS 27.2.1. The standalone
+solver remains single-threaded.
+
+Unsupported operations stop the build. There is no automatic retry. Omit
+`--release` to build with the baseline generator, which remains the default
+for `tools/rattle/test` and macOS packaging. Investigate any disagreement
+between successful builds before using the results.
+
+To time the two build modes, compile the same source twice with different
+output paths. Prepare a [deck](cli.md#check-the-standalone-rattle-solver)
+once and run each executable with `--stdin --summary` on that file. Check
+both exit codes and compare the JSON before comparing wall times.
+
 ## Check both compilers
 
 Run `tools/rattle/test` with a local Rust compiler. The script looks for
@@ -49,11 +84,13 @@ for owned data. Rattle requires a value that goes out of scope to support
 
 The [wrapper](../tools/rattle/rattle-mac) uses the independent
 [Rattle MPE 2026.12.23.3 prerelease](https://github.com/punnerud/rattle-mpe/releases/tag/rattle-native-aarch64-macos-2026-12-23c)
-and pins the two SHA-256 digests from its
+and pins the SHA-256 digests from its
 [Homebrew formula](https://github.com/punnerud/homebrew-rattle/blob/f5bf69fe45f0d1a4f159bf7c357ea35df8c55e20/Formula/rattle-macos.rb).
-It downloads about 125 MB into
+The compiler and library bundle take about 125 MB in
 `~/Library/Caches/rattle-fea/toolchains/rattle-native-aarch64-macos-2026-12-23c/`.
-It leaves Homebrew, PATH and shell configuration unchanged.
+Release mode also checks the formula's source archive at `bd477226` before
+extracting the library sources, LLVM helpers and runtime. The wrapper leaves
+Homebrew, PATH and shell configuration unchanged.
 
 Every invocation checks both the compiler and the library archive before
 use. The compiler also has an ad hoc macOS signature, which checks file
@@ -62,9 +99,8 @@ library into a fresh private directory and clean it up on exit. Subsequent
 builds work offline. For a checksum failure, remove the indicated cache file
 and rerun setup. To uninstall, remove this release's cache directory.
 
-**Use trusted source only.** The wrapper runs `rattle object --baseline`
-and `rattle link --unproved`. This smoke test checks one numerical example.
-It provides no formal proof or validation of a finite element solver.
+**Use trusted source only.** The default build runs `rattle object --baseline`
+and `rattle link --unproved`. Neither build mode provides a formal proof.
 
 ## Compare standalone solvers
 
