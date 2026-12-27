@@ -850,19 +850,15 @@ fn main() -> u8 {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[test]
-#[ignore = "builds with the pinned native Rattle toolchain on Apple Silicon"]
-fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
-    use std::io::Write;
+fn build_rattle_solver(dir: &std::path::Path) -> std::path::PathBuf {
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
     let wrapper = std::env::var_os("RATTLE_MAC")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| core.join("../../tools/rattle/rattle-mac"));
-    let tmp = tempfile::tempdir().unwrap();
-    let binary = tmp.path().join("serial");
+    let binary = dir.join("serial");
     let build = Command::new(wrapper)
         .arg(core.join("src/main.rt"))
         .arg("-o")
@@ -870,6 +866,18 @@ fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
         .status()
         .unwrap();
     assert!(build.success());
+    binary
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "builds with the pinned native Rattle toolchain on Apple Silicon"]
+fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let binary = build_rattle_solver(tmp.path());
     // The executable checks every bar node and element before printing.
     assert!(Command::new(&binary).status().unwrap().success());
     let run = |input: &str| {
@@ -945,4 +953,99 @@ fn rattle_bar_and_stdin_match_the_mixed_traction_solution() {
         assert!(rejected.stdout.is_empty());
         assert!(!rejected.stderr.is_empty());
     }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "builds with the pinned native Rattle toolchain on Apple Silicon"]
+fn rattle_sparse_budget_keeps_the_same_irregular_solid_solution() -> anyhow::Result<()> {
+    use rattle_core::{build_mesh, Geometry, MeshSettings};
+    use std::fmt::Write;
+    use std::process::Command;
+
+    // At 1 MiB the initial one-edge-per-tet estimate fits, but the
+    // deduplicated graph does not. Perturb the interior off the grid.
+    let size = [14., 7., 6.];
+    let mesh = build_mesh(
+        &Geometry::Block { size_mm: size },
+        &MeshSettings {
+            divisions: Some([14, 7, 6]),
+            ..Default::default()
+        },
+    )?;
+    let (n, m) = (mesh.nodes.len(), mesh.tets.len());
+    let mut deck = format!("{n} {m} 70000 0.3 1e-9 1000\n");
+    for (i, &p) in mesh.nodes.iter().enumerate() {
+        let [mut x, y, z] = p;
+        if (0..3).all(|a| p[a] > 0. && p[a] < size[a]) {
+            x += 0.15 * (i as f64).sin();
+        }
+        let lock = u8::from(x == 0.);
+        let fy = if p == size { -1 } else { 0 };
+        writeln!(deck, "{x} {y} {z} {lock} {lock} {lock} 0 {fy} 0")?;
+    }
+    for [a, b, c, d] in mesh.tets {
+        writeln!(deck, "{a} {b} {c} {d}")?;
+    }
+    let tmp = tempfile::tempdir()?;
+    let binary = build_rattle_solver(tmp.path());
+    let path = tmp.path().join("solid.deck");
+    std::fs::write(&path, &deck)?;
+    let execute = |budget: Option<&str>| -> std::io::Result<_> {
+        let mut cmd = Command::new(&binary);
+        cmd.env_remove("RATTLE_FEA_SPARSE_MIB");
+        if let Some(value) = budget {
+            cmd.env("RATTLE_FEA_SPARSE_MIB", value);
+        }
+        cmd.arg("--stdin")
+            .stdin(std::fs::File::open(&path)?)
+            .output()
+    };
+    let run = |budget: Option<&str>| -> anyhow::Result<_> {
+        let output = execute(budget)?;
+        let diagnostic = String::from_utf8(output.stderr)?;
+        assert!(output.status.success(), "{diagnostic}");
+        assert_eq!(
+            diagnostic.contains("Skipping edge assembly"),
+            budget.is_some()
+        );
+        let text = String::from_utf8(output.stdout)?;
+        let (header, fields) = text.split_once('\n').unwrap();
+        let words: Vec<_> = header.split_whitespace().collect();
+        assert_eq!(words[0], "solution");
+        assert!((0.0..=1e-9).contains(&words[2].parse::<f64>()?));
+        assert_eq!(fields.lines().count(), n + m);
+        Ok((words[1].parse::<usize>()?, fields.to_owned()))
+    };
+    let (steps, sparse) = run(None)?;
+    let (fallback_steps, fallback) = run(Some("1"))?;
+    assert!(steps > 16 && steps < fallback_steps);
+    for budget in ["0", "invalid"] {
+        let (disabled_steps, disabled) = run(Some(budget))?;
+        assert_eq!(fallback_steps, disabled_steps);
+        assert!(fallback == disabled);
+    }
+    for (i, (a, b)) in sparse.lines().zip(fallback.lines()).enumerate() {
+        let mut a = a.split_whitespace();
+        let mut b = b.split_whitespace();
+        assert_eq!((a.next(), a.next()), (b.next(), b.next()));
+        for _ in 0..if i < n { 6 } else { 7 } {
+            near(a.next().unwrap().parse()?, b.next().unwrap().parse()?, 1e-8);
+        }
+        assert_eq!((a.next(), b.next()), (None, None));
+    }
+
+    // The true-residual check may use only the remaining iterations.
+    let limit = |count: usize| deck.replacen("1e-9 1000", &format!("1e-9 {count}"), 1);
+    std::fs::write(&path, limit(steps))?;
+    let (used, last) = run(None)?;
+    assert_eq!(used, steps);
+    assert!(last == sparse);
+    std::fs::write(&path, limit(steps - 1))?;
+    let short = execute(None)?;
+    assert!(!short.status.success() && short.stdout.is_empty());
+    assert!(
+        String::from_utf8(short.stderr)?.contains(&format!("status=1 iterations={} ", steps - 1))
+    );
+    Ok(())
 }
