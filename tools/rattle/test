@@ -1,0 +1,21 @@
+#!/bin/bash
+# Build the same numerical module twice, then check each result independently.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/rattle-fea.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+rustc=${RUSTC:-rustc}
+if [[ -z ${RUSTC:-} ]] && ! command -v rustc >/dev/null && command -v rustup >/dev/null; then
+    rustc=$(rustup which --toolchain stable rustc)
+fi
+command -v "$rustc" >/dev/null || { echo "Set RUSTC to a local rustc executable." >&2; exit 1; }
+
+"$here/rattle-mac" "$here/example/main.rt" -o "$work/rattle-example"
+"$rustc" --edition=2021 -O "$here/example/main.rs" -o "$work/rust-example"
+printf 'residual norm = 5\n' > "$work/expected"
+for name in rattle-example rust-example; do
+    "$work/$name" > "$work/$name.txt"
+    diff -u "$work/expected" "$work/$name.txt"
+    echo "$name passed"
+done
