@@ -1,4 +1,7 @@
-use rattle_core::{kernel, pcg, sparse, Cancel, Material, Mesh, System, V3};
+use rattle_core::{
+    build_mesh, kernel, pcg, solve, sparse, Cancel, Constraint, Geometry, Load, Material, Mesh,
+    MeshSettings, Study, System, V3,
+};
 
 fn material(nu: f64) -> Material {
     Material {
@@ -120,6 +123,7 @@ fn irregular_mesh_matches_element_forces_reactions_and_energy() {
         .map(|&[x, y, z]| [x == 0., y == 0., z == 0.])
         .collect();
     let system = sparse::build(&mesh, &mat, &fixed, &Cancel::new(false)).unwrap();
+    assert_eq!(system.name(), "Tet4 sparse block IC(0)");
     let input: Vec<_> = mesh
         .nodes
         .iter()
@@ -173,6 +177,7 @@ fn matrix_and_preconditioner_are_symmetric_positive_on_free_components() {
         .map(|&[x, y, _]| [x == 0., x == 0. || y == 0., x == 0.])
         .collect();
     let system = sparse::build(&mesh, &material(0.44), &fixed, &Cancel::new(false)).unwrap();
+    assert!(system.name().contains("two-level"));
     let u: Vec<_> = mesh
         .nodes
         .iter()
@@ -205,6 +210,27 @@ fn matrix_and_preconditioner_are_symmetric_positive_on_free_components() {
         assert_eq!(projected, a);
         assert_eq!(run(&free), a);
     }
+}
+
+#[test]
+fn scheduling_does_not_change_the_factor_or_coarse_correction() {
+    // Cross multiple separators and restriction chunks on a shuffled graph.
+    let mesh = warped([26, 25, 23]);
+    let fixed: Vec<_> = mesh.nodes.iter().map(|p| [p[0] == 0.; 3]).collect();
+    let run = |threads| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let op = sparse::build(&mesh, &material(0.3), &fixed, &Cancel::new(false)).unwrap();
+                assert!(op.name().contains("two-level"));
+                let mut out = vec![[0.; 3]; mesh.nodes.len()];
+                op.precondition(&mesh.nodes, &mut out);
+                out
+            })
+    };
+    assert!(run(1) == run(3));
 }
 
 struct Adapter<'a>(&'a dyn System);
@@ -281,6 +307,100 @@ fn weak_pivots_do_not_change_the_solved_equations() {
 }
 
 #[test]
+fn two_level_converges_on_shuffled_bending() {
+    bending([30, 19, 14], 0.3, 100);
+}
+
+fn solid() -> (Study, Mesh) {
+    let study = Study {
+        geometry: Geometry::Block {
+            size_mm: [32., 20., 12.],
+        },
+        mesh: MeshSettings {
+            divisions: Some([32, 20, 12]),
+            ..Default::default()
+        },
+        constraints: ["x-", "y-", "z-"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, face)| Constraint {
+                face: face.into(),
+                lock: std::array::from_fn(|a| a == i),
+            })
+            .collect(),
+        loads: vec![Load::Force {
+            face: "x+".into(),
+            total_n: [1000., 0., 0.],
+        }],
+        material: material(0.3),
+        ..Default::default()
+    };
+    let mut mesh = build_mesh(&study.geometry, &study.mesh).unwrap();
+    mesh.grid = None;
+    (study, mesh)
+}
+
+#[test]
+fn two_level_preserves_axial_stress_rollers_and_cancellation() {
+    let (mut study, mut mesh) = solid();
+    for p in &mut mesh.nodes {
+        if (0..3).all(|a| p[a] > 0. && p[a] < [32., 20., 12.][a]) {
+            p[0] += 0.1 * p[1].sin();
+            p[1] += 0.1 * p[2].sin();
+            p[2] += 0.1 * p[0].cos();
+        }
+    }
+    study.solver.relative_tolerance = 1e-10;
+    let cancel = Cancel::new(false);
+    let answer = solve(&mesh, &study, &cancel, &|_, _| {}).unwrap();
+    assert!(answer.summary.backend.contains("two-level"));
+    assert!(answer.summary.relative_residual <= 1e-10);
+    let stress = 1000. / (20. * 12.);
+    let strain = stress / study.material.young_mpa;
+    for (p, u) in mesh.nodes.iter().zip(&answer.displacement) {
+        let exact = [strain * p[0], -0.3 * strain * p[1], -0.3 * strain * p[2]];
+        for a in 0..3 {
+            assert!((u[a] - exact[a]).abs() < 1e-11);
+            if p[a] == 0. {
+                assert_eq!(u[a], 0.);
+            }
+        }
+    }
+    for s in &answer.stress {
+        assert!((s[0] - stress).abs() < 1e-6);
+        assert!(s[1..].iter().all(|v| v.abs() < 1e-6));
+    }
+    assert!(answer.summary.imbalance_n.iter().all(|v| v.abs() < 1e-6));
+    let err = solve(&mesh, &study, &cancel, &|iteration, _| {
+        if iteration == 1 {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("cancel"));
+}
+
+#[test]
+fn long_edges_keep_the_fine_equations_and_skip_the_banded_solve() {
+    let (study, mut mesh) = solid();
+    for p in &mut mesh.nodes {
+        if p[0] == 32. {
+            p[0] = 100.;
+        }
+    }
+    let fixed: Vec<_> = mesh.nodes.iter().map(|p| [p[0] == 0.; 3]).collect();
+    let system = sparse::build(&mesh, &study.material, &fixed, &Cancel::new(false)).unwrap();
+    assert!(!system.name().contains("two-level"));
+    let u: Vec<_> = mesh.nodes.iter().map(|p| [p[0], 0., 0.]).collect();
+    let (expected, _) = elements(&mesh, &study.material, &u);
+    let mut out = vec![[0.; 3]; u.len()];
+    system.apply(&u, &mut out, false);
+    assert!(relative_error(&out, &expected) < 1e-12);
+    system.precondition(&u, &mut out);
+    assert!(dot(&u, &out) > 0.);
+}
+
+#[test]
 #[ignore = "large memory and runtime, use --release --ignored --nocapture"]
 fn million_nodes() {
     bending([99; 3], 0.3, 2000);
@@ -304,4 +424,57 @@ fn cancellation_and_bad_connectivity_return_errors() {
     assert!(error(&mesh, false).contains("volume"));
     mesh.tets[0][0] = u32::MAX;
     assert!(error(&mesh, false).contains("missing node"));
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "compile the shared sparse kernels with Rattle MPE"]
+fn rattle_sparse_kernels() -> anyhow::Result<()> {
+    use std::{fs, path::Path, process::Command};
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wrapper = std::env::var_os("RATTLE_MAC")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| core.join("../../tools/rattle/rattle-mac"));
+    let tmp = tempfile::tempdir()?;
+    for name in ["blocks.rt", "transfer.rt"] {
+        fs::copy(core.join("src/sparse").join(name), tmp.path().join(name))?;
+    }
+    let main = tmp.path().join("main.rt");
+    fs::write(
+        &main,
+        r#"
+mod blocks;
+mod transfer;
+fn main() -> u8 {
+    let w = transfer::weights([0.75, 0.5, 0.25]);
+    let mut v = [0.0; 3];
+    for i in 0..8 {
+        transfer::add_scaled(&mut v, w[i], [(i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64]);
+    }
+    assert!(v[0] == 0.75 && v[1] == 0.5 && v[2] == 0.25);
+    let mut out = [[0.0; 3]; 3];
+    let k = transfer::project([[1.0; 3]; 3], [true, false, false], [false, true, false]);
+    transfer::add_block(&mut out, 2.0, k);
+    assert!(out[0][0] == 0.0 && out[1][1] == 0.0);
+    assert!(blocks::dot(out[2], [1.0; 3]) == 4.0);
+
+    // Symmetric tridiagonal matrix with diagonal [4,5,5] and off-diagonal 2.
+    let mut a = [4.0, 2.0];
+    let mut rest = [5.0, 2.0, 5.0, 0.0];
+    assert!(transfer::eliminate(&mut a, &mut rest, 0.0));
+    let mut b = [rest[0], rest[1]];
+    let mut c = [rest[2], rest[3]];
+    assert!(transfer::eliminate(&mut b, &mut c, 0.0));
+    let mut empty = [0.0; 0];
+    assert!(transfer::eliminate(&mut c, &mut empty, 0.0));
+    let mut x = [8.0, 18.0, 19.0];
+    transfer::solve(&[a[0], a[1], b[0], b[1], c[0], c[1]], 2, &mut x);
+    assert!(x[0] == 1.0 && x[1] == 2.0 && x[2] == 3.0);
+    0
+}
+"#,
+    )?;
+    assert!(Command::new(wrapper).arg(main).status()?.success());
+    Ok(())
 }

@@ -7,12 +7,16 @@ use std::sync::atomic::Ordering;
 
 #[path = "sparse/blocks.rt"]
 mod blocks;
+mod coarse;
 mod factor;
 mod ordering;
+#[path = "sparse/transfer.rt"]
+mod transfer;
 
 type Block = [V3; 3];
 const ZERO: Block = [[0.; 3]; 3];
 const ROWS: usize = 1024;
+const PARALLEL_ROWS: usize = 8192;
 
 fn check_cancel(cancel: &Cancel) -> Result<()> {
     ensure!(!cancel.load(Ordering::Relaxed), "assembly cancelled");
@@ -49,7 +53,15 @@ pub fn build<'a>(
         })
         .collect::<Result<Vec<_>>>()?;
     drop(incidence);
-    let factor = factor::Factor::new(mesh, &rows, &diagonal, fixed, cancel)?;
+    let fine = || factor::Factor::new(mesh, &rows, &diagonal, fixed, cancel);
+    let (factor, coarse) = if n < PARALLEL_ROWS {
+        (fine()?, None)
+    } else {
+        let (factor, coarse) = rayon::join(fine, || {
+            coarse::Coarse::new(mesh, &rows, &diagonal, fixed, cancel)
+        });
+        (factor?, coarse?)
+    };
     let supports = (0..n).filter(|&i| fixed[i] != [false; 3]).collect();
     check_cancel(cancel)?;
     Ok(Box::new(Sparse {
@@ -57,6 +69,7 @@ pub fn build<'a>(
         fixed,
         supports,
         factor,
+        coarse,
     }))
 }
 
@@ -220,6 +233,7 @@ struct Sparse<'a> {
     fixed: &'a [[bool; 3]],
     supports: Vec<usize>,
     factor: factor::Factor,
+    coarse: Option<coarse::Coarse>,
 }
 
 impl Sparse<'_> {
@@ -266,11 +280,25 @@ impl System for Sparse<'_> {
     }
 
     fn precondition(&self, r: &[V3], z: &mut [V3]) {
-        self.factor.solve(r, z);
+        if let Some(coarse) = &self.coarse {
+            // Both terms act on the same residual. The second is positive
+            // semidefinite because restriction is the transpose of interpolation.
+            let (fine, correction) =
+                rayon::join(|| self.factor.solve(r), || coarse.solve(r, self.fixed));
+            self.factor
+                .scatter(&fine, z, |i, value| coarse.add(i, &correction, value));
+        } else {
+            let fine = self.factor.solve(r);
+            self.factor.scatter(&fine, z, |_, _| {});
+        }
         self.project(z);
     }
 
     fn name(&self) -> &'static str {
-        self.factor.name
+        if self.coarse.is_some() {
+            "Tet4 sparse two-level PCG"
+        } else {
+            self.factor.name
+        }
     }
 }
