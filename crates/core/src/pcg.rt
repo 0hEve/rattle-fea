@@ -174,7 +174,6 @@ pub fn pcg<O: Operator>(
     let mut p = vec![[0.0; 3]; rhs.len()];
     let mut iteration = 0;
     let mut rho = 0.0;
-    let mut restart = true;
     let mut fresh = true;
     let status = loop {
         if !relative.is_finite() {
@@ -195,7 +194,9 @@ pub fn pcg<O: Operator>(
         if !next_rho.is_finite() || next_rho <= 0.0 {
             break 2;
         }
-        if restart {
+        // A fresh r starts a new recurrence, initially or after a failed
+        // convergence check. The previous direction and rho no longer apply.
+        if fresh {
             p.copy_from_slice(&work);
         } else {
             let beta = next_rho / rho;
@@ -221,10 +222,9 @@ pub fn pcg<O: Operator>(
             break 2;
         }
 
-        // Verify every apparent convergence and periodically replace r to
-        // bound drift. Preserve conjugacy unless the estimate has broken down.
-        restart = relative <= rtol;
-        fresh = restart || iteration == max_iter || iteration % 128 == 0;
+        // Keep the recursive residual until a stopping decision requires b - A x.
+        // Periodic replacement can disrupt conjugacy on ill-conditioned systems.
+        fresh = relative <= rtol || iteration == max_iter;
         if fresh {
             relative = residual(op, rhs, x, &mut r, rhs_norm);
         }

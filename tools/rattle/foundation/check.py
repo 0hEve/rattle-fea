@@ -97,6 +97,12 @@ def check_bar(executable):
             raise SystemExit(f"Expected {key}={expected}, got {values[key]}")
 
 
+def check_rejected(command, deck, reason):
+    rejected = subprocess.run(command, input=deck, text=True, capture_output=True, timeout=30)
+    if rejected.returncode != 1 or rejected.stdout or reason not in rejected.stderr:
+        raise SystemExit(f"Expected rejection for {reason!r}, got {rejected}")
+
+
 def check_deck(executable):
     # Same mixed traction case as the Apple Silicon test in crates/core/tests/numerics.rs.
     deck = Path(__file__).with_name("mixed-tet.txt").read_text(encoding="ascii")
@@ -125,12 +131,26 @@ def check_deck(executable):
         ):
             raise SystemExit(f"Expected {reference}, got {row}")
 
-    bad = deck.replace("0 1 2 3", "0 1 2 4")
-    rejected = subprocess.run(command, input=bad, text=True, capture_output=True, timeout=30)
-    if (rejected.returncode != 1 or rejected.stdout
-            or "invalid zero-based node index" not in rejected.stderr):
-        raise SystemExit(f"Expected rejection of an invalid node index, got {rejected}")
-    print("Axial bar, mixed traction and invalid node index checks passed")
+    check_rejected(command, deck.replace("0 1 2 3", "0 1 2 4"), "invalid zero-based node index")
+
+    # A clamped unit tet with +1 N at its tip used to converge even with a
+    # duplicated element or an unloaded body free to rotate about edge 0-1.
+    base = [
+        "0 0 0 1 1 1 0 0 0",
+        "1 0 0 1 1 1 0 0 0",
+        "0 1 0 1 1 1 0 0 0",
+        "0 0 1 0 0 0 0 0 1",
+    ]
+    for points, extra, reason in [
+        ([], ["1 2 0 3"], "duplicate tetrahedron"),
+        (["0 -1 0", "0 0 -1"], ["0 1 4 5"], "full faces"),
+        (["0 0 2"], ["1 2 0 4"], "same side"),
+        (["0 0 -1", "0 0 -2"], ["1 0 2 4", "1 0 2 5"], "non-manifold"),
+    ]:
+        nodes = base + [f"{point} 0 0 0 0 0 0" for point in points]
+        header = f"{len(nodes)} {1 + len(extra)} 200000 0 1e-12 20"
+        check_rejected(command, "\n".join([header, *nodes, "0 1 2 3", *extra, ""]), reason)
+    print("Axial bar, mixed traction, invalid index and mesh topology checks passed")
 
 
 def main():

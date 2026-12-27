@@ -133,6 +133,17 @@ A lock is 1 for fixed and 0 for free. Forces include loads on supports so
 the reader can recover reactions. Finally, each tetrahedron lists its four
 zero-based node IDs. This route also works with a prepared CAD mesh.
 
+For `--stdin`, supply one conforming solid with positive signed volumes and
+no unused nodes. Every tetrahedron must be reachable from every other one
+through complete triangular faces. A boundary face has one owner. A shared
+face has two owners with opposite outward windings. Duplicate tetrahedra,
+same-side neighbors, faces with more than two owners and bodies joined only
+at an edge or vertex fail before the solve, with no solution on stdout.
+
+These checks use node IDs. They do not merge coincident nodes, search for
+intersections between unrelated faces or detect every gap or overlap in a
+mesh. Check geometry and mesh quality before preparing a deck.
+
 ## Reproduce the axial benchmark
 
 Run the small example first. The large case is a regular block with exactly
