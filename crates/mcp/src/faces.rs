@@ -16,6 +16,7 @@ struct Filter {
     normal: Option<V3>,
     normal_tolerance: Option<f64>,
     center_mm: Option<V3>,
+    point_mm: Option<V3>,
     plane: Option<Plane>,
     tolerance_mm: Option<f64>,
     min_area_mm2: Option<f64>,
@@ -30,8 +31,7 @@ fn near(a: V3, b: V3, tolerance: f64) -> bool {
 }
 
 impl Filter {
-    fn matches(&self, face: &Face) -> bool {
-        let tol = self.tolerance_mm.unwrap_or(1e-6);
+    fn is_candidate(&self, face: &Face, tol: f64) -> bool {
         self.id.as_ref().is_none_or(|id| id == &face.id)
             && self.min_area_mm2.is_none_or(|min| face.area_mm2 >= min)
             && self.max_area_mm2.is_none_or(|max| face.area_mm2 <= max)
@@ -48,7 +48,106 @@ impl Filter {
                 (face.min_mm[axis] - p.at_mm).abs() <= tol
                     && (face.max_mm[axis] - p.at_mm).abs() <= tol
             })
+            && self.point_mm.is_none_or(|p| {
+                let nearest = std::array::from_fn(|i| p[i].clamp(face.min_mm[i], face.max_mm[i]));
+                length(sub(p, nearest)) <= tol
+            })
     }
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn length([x, y, z]: V3) -> f64 {
+    // Squaring a finite distance or tolerance can overflow or underflow.
+    x.hypot(y).hypot(z)
+}
+
+// Scale edges and normals before multiplying by very large or small offsets.
+// Keep just the exponent so division by a power of two preserves exact slopes.
+fn direction(v: V3) -> V3 {
+    let largest = v.into_iter().map(f64::abs).fold(0., f64::max);
+    let exponent = largest.to_bits() & f64::INFINITY.to_bits();
+    let scale = f64::from_bits(exponent).max(f64::MIN_POSITIVE);
+    v.map(|x| x / scale)
+}
+
+fn near_triangle(p: V3, [a, b, c]: [V3; 3], tol: f64) -> bool {
+    if (0..3)
+        .any(|i| a[i].min(b[i]).min(c[i]) - p[i] > tol || p[i] - a[i].max(b[i]).max(c[i]) > tol)
+    {
+        return false;
+    }
+
+    let normal = direction(cross(sub(b, a), sub(c, a)));
+    let mut interior = true;
+    let mut nearest_offset = sub(p, a);
+    let mut nearest_distance = f64::INFINITY;
+    for (start, end) in [(a, b), (b, c), (c, a)] {
+        let offset = sub(p, start);
+        let distance = length(offset);
+        if distance <= tol {
+            return true;
+        }
+        // Measure the plane offset from a nearby vertex to reduce cancellation.
+        if distance < nearest_distance {
+            nearest_offset = offset;
+            nearest_distance = distance;
+        }
+
+        // The signed edge tests are unchanged by projecting p onto the plane.
+        let edge = direction(sub(end, start));
+        let area = cross(edge, offset);
+        if dot(area, normal) > 0.0 {
+            continue;
+        }
+        interior = false;
+        // Use the line distance only when the foot lies on the finite edge.
+        if dot(offset, edge) > 0.0
+            && dot(sub(p, end), edge) < 0.0
+            && length(area) / length(edge) <= tol
+        {
+            return true;
+        }
+    }
+    interior && dot(nearest_offset, normal).abs() / length(normal) <= tol
+}
+
+fn retain_near_point(mesh: &Mesh, indices: &mut Vec<usize>, p: V3, tol: f64) {
+    if indices.is_empty() {
+        return;
+    }
+    // Facets may be interleaved. Scan them once, skipping rejected faces and
+    // faces already hit. Keep the original face order for paging and errors.
+    let mut pending = vec![false; mesh.faces.len()];
+    for &i in indices.iter() {
+        pending[i] = true;
+    }
+    let mut remaining = indices.len();
+    for facet in &mesh.facets {
+        let i = facet.face as usize;
+        if pending[i] && near_triangle(p, facet.nodes.map(|n| mesh.nodes[n as usize]), tol) {
+            pending[i] = false;
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    indices.retain(|&i| !pending[i]);
 }
 
 fn matching(mesh: &Mesh, args: &Value) -> Result<Vec<usize>> {
@@ -56,12 +155,16 @@ fn matching(mesh: &Mesh, args: &Value) -> Result<Vec<usize>> {
     if matches!((filter.min_area_mm2,filter.max_area_mm2),(Some(a),Some(b)) if a>b) {
         return Err(Failure::invalid("min_area_mm2 exceeds max_area_mm2"));
     }
-    let indices: Vec<_> = mesh
+    let tol = filter.tolerance_mm.unwrap_or(1e-6);
+    let mut indices: Vec<_> = mesh
         .faces
         .iter()
         .enumerate()
-        .filter_map(|(i, f)| filter.matches(f).then_some(i))
+        .filter_map(|(i, f)| filter.is_candidate(f, tol).then_some(i))
         .collect();
+    if let Some(p) = filter.point_mm {
+        retain_near_point(mesh, &mut indices, p, tol);
+    }
     if let Some(expected) = filter.expect_count {
         if expected != indices.len() {
             let ids: Vec<_> = indices.iter().take(6).map(|&i| &mesh.faces[i].id).collect();
@@ -99,4 +202,46 @@ pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value> {
     })?;
     snapshot.identify(&mut result);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distance_to_a_closed_triangle_includes_its_edges_and_vertices() {
+        let [a, b, c] = [[0., 0., 0.], [4., 0., 0.], [0., 3., 0.]];
+        for tri in [[a, b, c], [c, b, a]] {
+            assert!(near_triangle([2., 1.5, 0.], tri, 0.));
+            assert!(near_triangle(b, tri, 0.));
+            // Coplanar and inside the box, but 1.25 mm beyond the sloping edge.
+            assert!(!near_triangle([2.75, 2.5, 0.], tri, 1.24));
+            assert!(near_triangle([2.75, 2.5, 0.], tri, 1.25));
+            assert!(!near_triangle([2.75, 2.5, 3.], tri, 3.24));
+            assert!(near_triangle([2.75, 2.5, 3.], tri, 3.25));
+            assert!(!near_triangle([-3., -4., 12.], tri, 12.99));
+            assert!(near_triangle([-3., -4., 12.], tri, 13.));
+        }
+        // The midpoint is exact even though the edge slope 1/49 is not.
+        let edge = [[0.; 3], [49., 1., 0.], [49., 0., 0.]];
+        assert!(near_triangle([24.5, 0.5, 0.], edge, 0.));
+    }
+
+    #[test]
+    fn interior_distance_is_perpendicular_to_the_facet() {
+        let tri = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        assert!(near_triangle([0.25, 0.25, 0.5], tri, 0.));
+        assert!(!near_triangle([0.5; 3], tri, 0.28));
+        assert!(near_triangle([0.5; 3], tri, 0.29));
+    }
+
+    #[test]
+    fn a_tiny_offset_above_a_short_edge_does_not_round_to_a_hit() {
+        let [a, b, c] = [[0.; 3], [1e-100, 0., 0.], [0., 1e-100, 1e-100]];
+        let p = [5e-101, 1e-250, 0.];
+        for tri in [[a, b, c], [c, a, b], [c, b, a]] {
+            assert!(!near_triangle(p, tri, 0.));
+            assert!(near_triangle(p, tri, 1e-250));
+        }
+    }
 }

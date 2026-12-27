@@ -191,7 +191,7 @@ fn definitions() -> Vec<Value> {
         variant("pressure",json!({"face":id,"mpa":number}),&["face","mpa"]),
         variant("gravity",json!({"acceleration_m_s2":vec3}),&["acceleration_m_s2"])
     ]});
-    let filter = json!({"id":id,"normal":vec3,"normal_tolerance":unit,"center_mm":vec3,
+    let filter = json!({"id":id,"normal":vec3,"normal_tolerance":unit,"center_mm":vec3,"point_mm":vec3,
         "plane":object(json!({"axis":choice(&["x","y","z"]),"at_mm":number}), &["axis","at_mm"]),
         "tolerance_mm":unit,"min_area_mm2":unit,"max_area_mm2":unit,"expect_count":count});
     let setup = json!({
@@ -218,7 +218,7 @@ fn definitions() -> Vec<Value> {
             object(open,&[]), setup_keys,false),
         tool("study_inspect","Read the current revision, setup, mesh statistics and applied resultant. Use section to page constraints, loads, warnings, nodes, elements or facets before solving.",
             object(extend(extend(study.clone(),&page), &json!({"section":choice(&["constraints","loads","warnings","nodes","elements","facets"])})),&["study_id"]), setup_keys,true),
-        tool("faces","Find stable face IDs on this revision by plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
+        tool("faces","Find face IDs by point_mm (within tolerance_mm of a reference mesh triangle), plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
             object(extend(extend(study.clone(),&page),&filter),&["study_id"]), &["study_id","revision","total","rows"],true),
         tool("study_edit","Validate then atomically replace supplied constraints/loads and patch mesh/solver/material. lock is [x,y,z]. Force is total N per face, positive pressure acts inward in MPa. dry_run validates without committing. expect_faces checks the candidate mesh.",
             object(edit,require_revision),setup_keys,false),
