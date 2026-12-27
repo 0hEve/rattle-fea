@@ -181,6 +181,25 @@ fn tool(name: &str, description: &str, input: Value, keys: &[&str], read: bool) 
                         "destructiveHint":matches!(name, "study_edit" | "study_close" | "job" | "write")}})
 }
 
+// Some clients display unions and fixed-length arrays as "unknown". Keep a
+// copyable example in each top-level description, even with no schema viewer.
+fn study_help(action: &str, first_fields: &str) -> String {
+    let setup = r#""material":"Aluminium 6061-T6",
+"constraints":[{"face":"x-","lock":[true,true,true]}],
+"loads":[{"kind":"force","face":{"point_mm":[100,5,5],"normal":[1,0,0]},"total_n":[1000,0,0]},
+         {"kind":"pressure","face":"y+","mpa":0.1},
+         {"kind":"gravity","acceleration_m_s2":[0,0,-9.81]}],
+"expect_faces":[{"point_mm":[0,5,5],"expect_count":1}]"#;
+    format!(
+        "{action}\n\
+         Use an exact name from materials or a full object. Set face to a string ID or a faces filter \
+         matching exactly one face on the mesh. Filters (max {MAX_SELECTORS} per call) return IDs in \
+         resolved_faces. Put expect_count in expect_faces. Locks follow XYZ. Force is total N per face. \
+         Positive pressure acts inward (MPa). Gravity uses m/s².\n\
+         {{{first_fields},\n{setup}}}"
+    )
+}
+
 pub fn tools() -> &'static [Value] {
     static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();
     TOOLS.get_or_init(definitions)
@@ -274,13 +293,17 @@ fn definitions() -> Vec<Value> {
     vec![
         tool("materials", "List core material presets. Pass an exact name or a complete material in MPa, kg/m³.",
             object(json!({}),&[]), &["materials"], true),
-        tool("study_open", "Mesh one source: preset (default cantilever), geometry (STEP in file units, explicit STL scale_to_mm, or block in mm) or study_path JSON. New geometry starts without loads/supports. Supply a face ID or a unique faces filter (e.g. point_mm and normal) per support or face load. Set solve:true for a one-call run. Only pass request_key and wait_ms when solve:true. Handles live until closed or server exit.",
+        tool("study_open", &study_help(
+            "Mesh a preset (default cantilever), study_path JSON or geometry. STEP uses file units. STL needs scale_to_mm. New geometry has no loads or supports. Only solve:true accepts request_key and wait_ms. Retry timeouts with the same key and inputs.",
+            r#""geometry":{"kind":"block","size_mm":[100,10,10]},"solve":true,"request_key":"block-1""#),
             object(open,&[]), setup_keys,false),
         tool("study_inspect","Read the current revision, setup, mesh statistics and applied resultant. Use section to page constraints, loads, warnings, nodes, elements or facets before solving.",
             object(extend(extend(study.clone(),&page), &json!({"section":choice(&["constraints","loads","warnings","nodes","elements","facets"])})),&["study_id"]), setup_keys,true),
         tool("faces","Find face IDs by point_mm (within tolerance_mm of a reference mesh triangle), plane (all vertices), center, area or mean outward normal. Tolerances default to 1e-6. expect_count checks all matches before paging.",
             object(extend(extend(study.clone(),&page),&filter),&["study_id"]), &["study_id","revision","total","rows"],true),
-        tool("study_edit","Validate then atomically replace supplied constraints/loads and patch mesh/solver/material. Use a face ID or a unique faces filter on the candidate mesh. lock is [x,y,z]. Force is total N per face, positive pressure acts inward in MPa. dry_run validates without committing. expect_faces checks the candidate mesh.",
+        tool("study_edit", &study_help(
+            "Atomically patch mesh/solver and replace supplied material, constraints or loads. Use dry_run:true to preview. On conflict, call study_inspect before retrying. For axial_bar, replace STUDY and set expected_revision to the current revision.",
+            r#""study_id":"STUDY","expected_revision":1,"dry_run":true"#),
             object(edit,require_revision),setup_keys,false),
         tool("solve","Solve or reuse the pinned revision. Provide a request_key for safe retries. Returns job_id and state. Short wait defaults to 250 ms, 0 returns immediately. Poll job if running.",
             object(extend(study.clone(),&wait),require_revision),job_keys,false),

@@ -6,6 +6,47 @@ use std::{fs, path::Path};
 use tempfile::tempdir;
 
 #[test]
+fn top_level_examples_run_as_advertised() {
+    let dir = tempdir().unwrap();
+    let mut c = Client::spawn(&[dir.path()]);
+    let list = c.rpc("tools/list", json!({"_meta":meta()}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let example = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        let help = tool["description"].as_str().unwrap();
+        assert!(help.contains("resolved_faces"));
+        let start = help.find('{').expect("missing JSON example");
+        serde_json::from_str::<Value>(&help[start..]).unwrap()
+    };
+
+    let mut opened = c.ok("study_open", example("study_open"));
+    let bar = c.ok("study_open", json!({"preset":"axial_bar"}));
+    let mut edit = example("study_edit");
+    assert_eq!(edit["study_id"], "STUDY");
+    edit["study_id"] = bar["study_id"].clone();
+    let preview = c.ok("study_edit", edit);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["changed"], true);
+    assert_eq!(preview["revision"], bar["revision"]);
+    for result in [&opened, &preview] {
+        assert_eq!(result["ready"], true);
+        assert_eq!(result["load_count"], 3);
+        assert_eq!(
+            result["resolved_faces"],
+            json!([{"field":"loads[0].face","id":"x+"}])
+        );
+        // X force, Y pressure over 1000 mm² and Z gravity on 0.027 kg of aluminium.
+        for (i, expected) in [1000., -100., -0.027 * 9.81].into_iter().enumerate() {
+            assert!((result["applied_n"][i].as_f64().unwrap() - expected).abs() < 1e-6);
+        }
+    }
+    while opened["state"] == "running" {
+        opened = c.ok("job", json!({"job_id":opened["job_id"],"wait_ms":1000}));
+    }
+    assert_eq!(opened["state"], "succeeded");
+}
+
+#[test]
 fn one_call_and_retry_report_the_pinned_faces_after_an_edit() {
     let dir = tempdir().unwrap();
     let mut c = Client::spawn(&[dir.path()]);
@@ -196,17 +237,27 @@ fn selector_schema_is_closed_and_only_inline_rows_count_toward_the_limit() {
 #[ignore = "requires Gmsh with OpenCASCADE and HXT"]
 fn filleted_step_bracket_solves_from_points_and_saves_checked_ids() {
     let dir = tempdir().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/bracket/bracket.step");
-    fs::copy(fixture, dir.path().join("bracket.step")).unwrap();
+    let part = "examples/bracket/bracket.step";
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(part);
+    let copy = dir.path().join(part);
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(fixture, copy).unwrap();
     let mut c = Client::spawn(&[dir.path()]);
-    let args = json!({
-        "geometry":{"kind":"step","path":"bracket.step"},"material":"Aluminium 6061-T6",
-        "mesh":{"size_mm":2.5,"min_size_mm":1.25,"curvature_samples":30},
-        "constraints":[
-            {"face":{"point_mm":[-52,6,10],"normal":[0,0,1]},"lock":[true,true,true]},
-            {"face":{"point_mm":[40,6,10],"normal":[0,0,1]},"lock":[true,true,true]}],
-        "loads":[{"kind":"force","face":{"point_mm":[-17,-15,74],"normal":[0,-1,0]},"total_n":[0,1000,0]}],
-        "solve":true,"request_key":"bracket-1"});
+    // Exercise the exact shortcut agents copy, including the open-bore check.
+    let (_, block) = include_str!("../../../AGENTS.md")
+        .split_once("### Bracket shortcut")
+        .unwrap()
+        .1
+        .split_once("```json")
+        .unwrap();
+    let (example, _) = block.split_once("```").unwrap();
+    let args: Value = serde_json::from_str(example).unwrap();
+    assert_eq!(
+        args["expect_faces"],
+        json!([{"point_mm":[0,-15,74],"expect_count":0}])
+    );
     let mut job = c.ok("study_open", args.clone());
     let id = job["study_id"].clone();
     assert_eq!(
