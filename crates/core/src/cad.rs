@@ -1,5 +1,104 @@
-use crate::*;
-/// Build an unstructured mesh for a STEP or STL. Must fill face descriptors.
-pub fn import(_geometry: &Geometry, _settings: &MeshSettings) -> anyhow::Result<Mesh> {
-    anyhow::bail!("CAD import unavailable")
+//! Host-side CAD import. Only generated commands and fixed basenames reach Gmsh.
+mod gmsh;
+mod msh;
+mod stl;
+mod topology;
+
+use crate::{mesh, Geometry, Mesh, MeshSettings, MAX_NODES};
+use anyhow::{bail, ensure, Context, Result};
+use std::fs::File;
+use std::io;
+
+/// Mesh one STEP solid or one closed, oriented STL shell in millimetres.
+pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
+    validate(settings)?;
+    let (path, kind) = match geometry {
+        Geometry::Step { path } => (path, "step"),
+        Geometry::Stl { path, scale_to_mm } => {
+            ensure!(
+                scale_to_mm.is_finite() && *scale_to_mm > 0.,
+                "STL requires a finite, positive scale_to_mm (1 for mm, 25.4 for inches)"
+            );
+            (path, "stl")
+        }
+        Geometry::Block { .. } => bail!("Use build_mesh for a block, not CAD import"),
+    };
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    ensure!(
+        ext.eq_ignore_ascii_case(kind) || (kind == "step" && ext.eq_ignore_ascii_case("stp")),
+        "Expected a {} file",
+        if kind == "step" {
+            ".step or .stp"
+        } else {
+            ".stl"
+        }
+    );
+    ensure!(
+        path.is_file(),
+        "CAD file not found or not a regular file: {}",
+        path.display()
+    );
+    let mut input = File::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("rattle-cad-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder
+        .tempdir()
+        .context("Cannot create private CAD working directory")?;
+    let work = dir.path();
+    // Never merge a supplied path as Gmsh source, even if it has a CAD suffix.
+    let source = if let Geometry::Stl { scale_to_mm, .. } = geometry {
+        let skin = File::create(work.join("skin.msh"))?;
+        let (volume, area) = stl::convert(input, *scale_to_mm, skin)?;
+        gmsh::Source::Stl { volume, area }
+    } else {
+        io::copy(&mut input, &mut File::create(work.join("part.step"))?)?;
+        gmsh::Source::Step
+    };
+    let warnings = gmsh::run(work, source, settings)?;
+    let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
+    let (mut mesh, ids) = msh::read(file, settings.max_nodes, kind)?;
+    mesh.warnings = warnings;
+    if kind == "stl" {
+        mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
+    }
+    mesh::describe_faces(&mut mesh, &ids)?;
+    Ok(mesh)
 }
+
+fn validate(s: &MeshSettings) -> Result<()> {
+    ensure!(
+        s.divisions.is_none(),
+        "divisions applies only to blocks. Set size_mm for CAD"
+    );
+    ensure!(
+        s.size_mm.is_finite() && s.size_mm > 0.,
+        "size_mm must be positive and finite"
+    );
+    if let Some(min) = s.min_size_mm {
+        ensure!(
+            min > 0. && min <= s.size_mm,
+            "min_size_mm must be positive and at most size_mm"
+        );
+    }
+    ensure!(
+        (4..=MAX_NODES).contains(&s.max_nodes),
+        "CAD max_nodes must be between 4 and {MAX_NODES}"
+    );
+    ensure!(
+        s.curvature_samples <= s.max_nodes,
+        "curvature_samples must not exceed max_nodes"
+    );
+    ensure!(
+        s.feature_angle_deg > 0. && s.feature_angle_deg <= 180.,
+        "feature_angle_deg must be in (0, 180]"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,130 @@
+# Importing a solid
+
+Use a STEP file when the design has curved faces, fillets or bores. STL contains only
+triangles, so refining the mesh cannot restore the original curves. Both formats
+produce a single connected mesh of first-order tetrahedra in millimetres.
+
+## Install Gmsh
+
+Download the native [Gmsh CLI or SDK](https://gmsh.info/#Download) for your platform.
+Use a build with OpenCASCADE and HXT. Keep the executable with its support libraries.
+Gmsh runs locally as a separate process. The block mesher does not need it.
+
+An explicit `RATTLE_GMSH` setting takes precedence and must be an absolute path
+to an executable file. An invalid override stops the import. Without an override,
+the importer checks these locations in order.
+
+1. Absolute directories in `PATH`, looking for `gmsh` or `gmsh.exe`.
+2. The optional per-user SDK installation shown below.
+3. On macOS, `Gmsh.app/Contents/MacOS/gmsh` under `/Applications` or `~/Applications`.
+4. The directory containing the running Rattle FEA executable.
+
+| Platform | Optional SDK executable |
+| --- | --- |
+| macOS | `$HOME/Library/Application Support/Rattle FEA/gmsh/bin/gmsh` |
+| Windows | `%LOCALAPPDATA%\Rattle FEA\gmsh\bin\gmsh.exe` |
+| Linux | `$XDG_DATA_HOME/rattle-fea/gmsh/bin/gmsh`, using `$HOME/.local/share` when the data directory is unset or relative |
+
+Run `gmsh -info` to check the version and build options. If using the override, run
+`"$RATTLE_GMSH" -info` in a POSIX shell or `& $env:RATTLE_GMSH -info` in PowerShell.
+The native macOS ARM64 SDKs used for import tests were Gmsh 5.0.0 with OpenCASCADE
+8.0.1 and Gmsh 4.15.2 with OpenCASCADE 7.8.1.
+
+## Choose a file and settings
+
+These are geometry values for a study. Paths are resolved from the caller's working
+directory. Use an absolute path when the desktop or MCP server runs elsewhere.
+
+```json
+{"kind":"step","path":"examples/cad/plate.step"}
+```
+
+```json
+{"kind":"stl","path":"examples/cad/bar-binary.stl","scale_to_mm":1}
+```
+
+* **STEP or STP** — Export exactly one closed solid. OpenCASCADE converts the
+  declared length unit to mm before meshing. Separate sheets and assemblies with
+  multiple solids are unsupported. Through holes and curved walls are supported.
+* **ASCII or binary STL** — Specify a positive `scale_to_mm` such as 1 for mm,
+  25.4 for inches or 1000 for metres. Export one watertight, consistently wound
+  shell without self-intersections. Vertices on both sides of each shared edge
+  must match exactly. The importer checks finite areas, edge incidence, winding,
+  connectedness and nonzero enclosed volume. It reverses a uniformly inward shell.
+  Repair gaps or intersecting surfaces in the model before import.
+
+| Mesh setting | Meaning |
+| --- | --- |
+| `size_mm` | Positive target spacing, 4 mm by default. Reduce it to refine the model. |
+| `min_size_mm` | Optional lower bound on target spacing, positive and at most `size_mm`. Useful when small features cause excessive refinement. |
+| `curvature_samples` | Target elements per full turn, 20 by default. Zero disables curvature sizing. |
+| `feature_angle_deg` | STL crease threshold in (0, 180], default 40°. Reduce it to separate more patches. |
+| `optimize` | Request tetrahedral quality optimization, enabled by default. |
+| `max_nodes` | Accepted mesh limit from 4 to 1,000,000 nodes, default 1,000,000. Must accommodate `curvature_samples`. |
+
+Leave `divisions` unset for CAD. Mesh sizes are targets, so actual edge lengths
+can vary. The importer screens for grossly excessive requests using area and
+volume, checks the surface and volume node counts, and checks the binary node
+count before allocating the final node array. The node limit does not bound
+Gmsh's temporary memory. If the limit is exceeded, check the units first, then
+increase the target or minimum spacing.
+
+## Inspect the selection
+
+The importer uses [OpenCASCADE STEP import](https://gmsh.info/doc/texinfo/gmsh.html#t20)
+or [STL patch classification](https://gmsh.info/doc/texinfo/gmsh.html#t13), then
+Gmsh's HXT volume mesher with up to eight 3D meshing threads. It uses a private
+temporary directory, a generated script and fixed input names. User paths never
+enter the script. The STL reader writes scaled, double-precision coordinates to
+a temporary discrete surface. A smooth closed surface such as a sphere can require
+extra cuts for remeshing. The importer reports this in the mesh warnings.
+
+The suffix of `step:7` or `stl:8` is the Gmsh geometric surface tag. Faces are
+ordered by numeric tag. Selections use the full ID. Recheck IDs, bounds, areas
+and normals after changing the file, feature angle or Gmsh version. Those changes
+can change the surface numbering. Each exterior triangle has exactly one owner
+tetrahedron and outward winding. On a bore, outward points into the hole. Its
+average normal can be nearly zero even though all individual triangles have
+well-defined outward normals.
+
+The [original examples](../examples/cad) make useful inspection checks.
+
+* `bar.step`, `bar.stl` and `bar-binary.stl` span 100 × 10 × 10 mm. The x end
+  faces each have area 100 mm². The volume is 10,000 mm³.
+* `plate.step` and `plate.stl` span 40 × 24 × 6 mm with a centred Ø8 mm through
+  hole. The analytic STEP volume is `6 × (40 × 24 − π × 4²)` mm³. Expect a small
+  difference in the tetrahedral mesh because the triangles approximate the bore.
+* `sphere.stl` is a faceted sphere of radius 10 mm centred at the origin.
+
+## Reproduce the checks
+
+With the repository root as the current directory and Gmsh configured, run the
+small native imports and malformed-input tests with the following command.
+
+```sh
+cargo test --locked -p rattle-core --test cad -- --include-ignored
+```
+
+The optional dense bar test requests 0.19 mm spacing. Allow several GiB of
+available memory. It checks the volume, face areas and connectivity near the
+node limit without running a structural solve.
+
+```sh
+cargo test --locked -p rattle-core --test cad_large -- --ignored --nocapture
+```
+
+To rebuild the fixtures, run `python3 examples/cad/generate.py` with Gmsh 5.0.0
+on `PATH` or in `RATTLE_GMSH`. The generator uses the Python standard library
+and was tested with Python 3.9.6. It fixes the STEP metadata and uses a single
+meshing thread. Other Gmsh or OpenCASCADE versions can change the exported data.
+
+On Apple Silicon with the [native Rattle toolchain](rattle-toolchain.md), run the
+end-to-end axial test below. It meshes each bar, selects the two end faces by
+normal, fixes x = 0, and applies 1000 N at x = 100 mm. With E = 200,000 MPa and
+zero Poisson ratio the exact extension is 0.005 mm. The test checks the linear
+displacement field at every node, 10 MPa axial stress in every tetrahedron and
+a −1000 N support reaction. This is a separate, small solve.
+
+```sh
+cargo test --locked -p rattle-core --test cad_rattle -- --ignored --nocapture
+```
