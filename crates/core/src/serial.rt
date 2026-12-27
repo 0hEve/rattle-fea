@@ -92,6 +92,81 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+// A tet's four faces have only two possible lowest nodes. Visit the tet
+// first at its lowest node (three faces), then at its second lowest (one).
+// One link per tet suffices and only the current bucket needs face records.
+fn check_faces(tets: &[[u32; 4]], n: usize) -> Result<(), &'static str> {
+    let m = tets.len();
+    let mut head = vec![m; n];
+    let mut next = Vec::with_capacity(m);
+    for i in 0..m {
+        let [a, b, c, d] = tets[i];
+        let low = a.min(b).min(c).min(d) as usize;
+        next.push(head[low]);
+        head[low] = i;
+    }
+
+    let mut parent: Vec<usize> = (0..m).collect();
+    let mut faces = Vec::new();
+    for low in 0..n {
+        faces.clear();
+        let mut i = head[low];
+        while i != m {
+            let [a, b, c, d] = tets[i];
+            let mut later = n;
+            // Rotate each outward winding to start at its lowest node.
+            // The order of the remaining pair retains its orientation.
+            for [p, q, r, opposite] in [[b, c, d, a], [a, d, c, b], [a, b, d, c], [a, c, b, d]] {
+                let (x, y, z) = if p < q && p < r {
+                    (p, q, r)
+                } else if q < r {
+                    (q, r, p)
+                } else {
+                    (r, p, q)
+                };
+                if x as usize == low {
+                    faces.push(((y.min(z), y.max(z)), i, y < z, opposite));
+                } else if x as usize > low {
+                    later = x as usize;
+                }
+            }
+            let after = next[i];
+            if later != n {
+                next[i] = head[later];
+                head[later] = i;
+            }
+            i = after;
+        }
+
+        faces.sort_unstable_by_key(|face| face.0);
+        for group in faces.chunk_by(|a, b| a.0 == b.0) {
+            if group.len() == 1 {
+                continue;
+            }
+            if group.len() > 2 {
+                return Err("non-manifold face shared by more than two tetrahedra");
+            }
+            let (_, a, winding_a, opposite_a) = group[0];
+            let (_, b, winding_b, opposite_b) = group[1];
+            if opposite_a == opposite_b {
+                return Err("duplicate tetrahedron");
+            }
+            if winding_a == winding_b {
+                return Err("tetrahedra on the same side of a shared face");
+            }
+            let left = root(&mut parent, a);
+            let right = root(&mut parent, b);
+            parent[left.max(right)] = left.min(right);
+        }
+    }
+    for i in 0..m {
+        if root(&mut parent, i) != 0 {
+            return Err("tetrahedra must form one solid connected through full faces");
+        }
+    }
+    Ok(())
+}
+
 impl Problem<'_> {
     // Check that the rows [axis, (point - origin) x axis] span all six
     // rigid modes. Normalize lengths so changing units does not change rank.
@@ -148,7 +223,6 @@ impl Problem<'_> {
 
     fn diagonal(&self, lambda: f64, mu: f64) -> Result<Vec<[f64; 3]>, &'static str> {
         let n = self.nodes.len();
-        let mut parent: Vec<usize> = (0..n).collect();
         let mut diagonal = vec![[0.0; 3]; n];
         for e in 0..self.tets.len() {
             let tet = self.tets[e];
@@ -161,30 +235,26 @@ impl Problem<'_> {
             if !v.is_finite() || v <= 0.0 {
                 return Err("inverted, degenerate or nonfinite tetrahedron");
             }
-            let first = root(&mut parent, tet[0] as usize);
             for a in 0..4 {
                 let i = tet[a] as usize;
-                let other = root(&mut parent, i);
-                parent[other] = first;
                 let block = kernel::block(g[a], g[a], v, lambda, mu);
                 for k in 0..3 {
                     diagonal[i][k] += block[k][k];
                 }
             }
         }
-        let first = root(&mut parent, 0);
+        // An unused node has zero stiffness, including when it is clamped.
+        // Check the assembled entries before masking locked components.
         for i in 0..n {
-            if root(&mut parent, i) != first {
-                return Err("serial solver requires a single connected mesh with no unused nodes");
-            }
             for k in 0..3 {
                 let d = diagonal[i][k];
                 if !d.is_finite() || d <= 0.0 || !(1.0 / d).is_finite() {
-                    return Err("invalid diagonal stiffness");
+                    return Err("unused node or invalid diagonal stiffness");
                 }
                 diagonal[i][k] = if self.fixed[i][k] { 0.0 } else { 1.0 / d };
             }
         }
+        check_faces(self.tets, n)?;
         if !self.restrained() {
             return Err("supports leave a free rigid translation or rotation");
         }
