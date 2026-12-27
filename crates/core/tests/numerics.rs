@@ -156,3 +156,176 @@ fn every_stiffness_column_matches_unit_displacement_and_transpose() {
         }
     }
 }
+
+use rattle_core::pcg::{self, Operator};
+use std::cell::Cell;
+
+struct Diagonal {
+    values: V3,
+    inverse: V3,
+    cancel_at: usize,
+    applications: Cell<usize>,
+    // Simulate an underestimated recursive residual on the first update.
+    false_convergence: Cell<bool>,
+}
+
+impl Diagonal {
+    fn new() -> Self {
+        Self {
+            values: [2., 4., 8.],
+            inverse: [1.; 3],
+            cancel_at: usize::MAX,
+            applications: Cell::new(0),
+            false_convergence: Cell::new(false),
+        }
+    }
+
+    fn actual_residual(&self, x: V3, b: V3) -> f64 {
+        let r = std::array::from_fn(|k| b[k] - self.values[k] * x[k]);
+        (dot(r, r) / dot(b, b)).sqrt()
+    }
+}
+
+impl Operator for Diagonal {
+    fn apply(&self, x: &[V3], y: &mut [V3]) {
+        self.applications.set(self.applications.get() + 1);
+        for (u, v) in x.iter().zip(y) {
+            *v = std::array::from_fn(|k| self.values[k] * u[k]);
+        }
+    }
+
+    fn precondition(&self, r: &[V3], z: &mut [V3]) {
+        for (u, v) in r.iter().zip(z) {
+            *v = std::array::from_fn(|k| self.inverse[k] * u[k]);
+        }
+    }
+
+    fn progress(&self, iteration: usize, _: f64) -> bool {
+        iteration < self.cancel_at
+    }
+
+    fn step(&self, x: &mut [V3], r: &mut [V3], p: &[V3], ap: &[V3], alpha: f64) -> f64 {
+        let rr = pcg::step(x, r, p, ap, alpha);
+        if self.false_convergence.replace(false) {
+            0.0
+        } else {
+            rr
+        }
+    }
+}
+
+#[test]
+fn pcg_uses_preconditioner_initial_guess_and_homogeneous_solution() {
+    let b = [[2., -8., 24.], [-6., 4., 0.]];
+    let mut op = Diagonal::new();
+    op.inverse = [0.5, 0.25, 0.125];
+    let mut x = [[4.; 3]; 2];
+    let solved = pcg::pcg(&op, &b, &mut x, 1e-12, 1);
+    assert_eq!(solved, (1, 0.0, 0));
+    assert_eq!(x, [[1., -2., 3.], [-3., 1., 0.]]);
+    // Initial residual, A p and a final independent residual evaluation.
+    assert_eq!(op.applications.get(), 3);
+    assert_eq!(pcg::pcg(&op, &b, &mut x, 1e-12, 0), (0, 0., 0));
+    let zero = [[0.; 3]; 2];
+    assert_eq!(pcg::pcg(&op, &zero, &mut x, 1e-12, 0), (0, 0., 0));
+    assert_eq!(x, zero);
+    assert_eq!(pcg::pcg(&op, &b, &mut x, 1e-12, 0), (0, 1., 1));
+}
+
+#[test]
+fn pcg_checks_the_actual_residual_and_recovers_from_a_bad_estimate() {
+    let b = [2., -8., 24.];
+    let op = Diagonal::new();
+    op.false_convergence.set(true);
+    let mut x = [[0.; 3]];
+    let (iteration, relative, status) = pcg::pcg(&op, &[b], &mut x, 1e-12, 12);
+    assert_eq!(status, 0);
+    assert!(iteration > 1);
+    assert!(relative <= 1e-12);
+    near(relative, op.actual_residual(x[0], b), 1e-28);
+    near_array(x[0], [1., -2., 3.], 1e-12);
+}
+
+#[test]
+fn pcg_iteration_limit_and_cancellation_return_the_true_residual() {
+    let b = [2., -8., 24.];
+    for (limit, cancel_at, expected_status) in [(1, 4, 1), (12, 1, 3), (12, 0, 3)] {
+        let mut op = Diagonal::new();
+        op.cancel_at = cancel_at;
+        let mut x = [[0.; 3]];
+        let (iteration, relative, status) = pcg::pcg(&op, &[b], &mut x, 1e-12, limit);
+        assert_eq!((iteration, status), (limit.min(cancel_at), expected_status));
+        near(relative, op.actual_residual(x[0], b), 1e-15);
+        assert_eq!(op.applications.get(), if cancel_at == 0 { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn pcg_rejects_nonpositive_curvature_bad_preconditioners_and_invalid_inputs() {
+    let b = [[1.; 3]];
+    let mut x = [[0.; 3]];
+    for bad in [0., -1., f64::NAN, f64::INFINITY] {
+        let mut op = Diagonal::new();
+        op.values = [bad; 3];
+        assert_eq!(pcg::pcg(&op, &b, &mut x, 1e-9, 3), (0, 1., 2));
+        op.values = [1.; 3];
+        op.inverse = [bad; 3];
+        assert_eq!(pcg::pcg(&op, &b, &mut x, 1e-9, 3), (0, 1., 2));
+        assert_eq!(pcg::pcg(&op, &b, &mut x, bad, 3).2, 2);
+    }
+    let op = Diagonal::new();
+    assert_eq!(pcg::pcg(&op, &[], &mut x, 1e-8, 3).2, 2);
+    assert_eq!(pcg::pcg(&op, &[[f64::NAN; 3]], &mut x, 1e-8, 3).2, 2);
+    // Squaring this load underflows. It must not be reported as a solved zero load.
+    assert_eq!(pcg::pcg(&op, &[[1e-200; 3]], &mut x, 1e-8, 3).2, 2);
+    x[0][0] = f64::INFINITY;
+    assert_eq!(pcg::pcg(&op, &b, &mut x, 1e-8, 3).2, 2);
+}
+
+#[test]
+fn pcg_long_coupled_solve_survives_residual_replacement() {
+    // Unit springs between neighbours with both end supports fixed. The
+    // displacement due to a unit load on the first free node is linear.
+    struct Springs;
+    impl Operator for Springs {
+        fn apply(&self, x: &[V3], y: &mut [V3]) {
+            for i in 0..x.len() {
+                let left = if i == 0 { 0. } else { x[i - 1][0] };
+                let right = x.get(i + 1).map_or(0., |p| p[0]);
+                y[i] = [2. * x[i][0] - left - right, 0., 0.];
+            }
+        }
+        fn precondition(&self, r: &[V3], z: &mut [V3]) {
+            z.copy_from_slice(r);
+        }
+        fn progress(&self, _: usize, _: f64) -> bool {
+            true
+        }
+    }
+    let n = 257;
+    let mut x = vec![[0.; 3]; n];
+    let mut b = x.clone();
+    b[0][0] = 1.;
+    let (iteration, relative, status) = pcg::pcg(&Springs, &b, &mut x, 1e-10, 300);
+    assert_eq!(status, 0);
+    assert!(iteration >= n);
+    assert!(relative <= 1e-10);
+    for (i, u) in x.into_iter().enumerate() {
+        near(u[0], (n - i) as f64 / (n + 1) as f64, 1e-10);
+    }
+}
+
+#[test]
+#[ignore = "allocates 120 MB for a synthetic vector arithmetic check"]
+fn pcg_three_million_unknowns() {
+    // Exercises the solver workspace and reductions, without a mesh or a global matrix.
+    let op = Diagonal::new();
+    let b = vec![[2., -8., 24.]; 1_000_000];
+    let mut x = vec![[0.; 3]; b.len()];
+    let (iteration, relative, status) = pcg::pcg(&op, &b, &mut x, 1e-12, 3);
+    assert_eq!((iteration, status), (3, 0));
+    assert!(relative <= 1e-12);
+    for u in x {
+        near_array(u, [1., -2., 3.], 1e-12);
+    }
+}

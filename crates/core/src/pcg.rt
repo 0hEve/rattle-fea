@@ -1,17 +1,232 @@
+/// Symmetric positive definite system restricted to the free components.
+/// Both operators overwrite their output, including zeros on locked components.
 pub trait Operator {
     fn apply(&self, x: &[[f64; 3]], y: &mut [[f64; 3]]);
     fn precondition(&self, r: &[[f64; 3]], z: &mut [[f64; 3]]);
-    /// Report residual and return false to stop.
+    /// Report the initial residual and each completed iteration. False cancels.
     fn progress(&self, iteration: usize, relative: f64) -> bool;
+
+    // Native adapters can run the same kernels on disjoint chunks in parallel.
+    fn dot(&self, a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+        dot(a, b)
+    }
+
+    fn step(
+        &self,
+        x: &mut [[f64; 3]],
+        r: &mut [[f64; 3]],
+        p: &[[f64; 3]],
+        ap: &[[f64; 3]],
+        alpha: f64,
+    ) -> f64 {
+        step(x, r, p, ap, alpha)
+    }
+
+    fn direction(&self, p: &mut [[f64; 3]], z: &[[f64; 3]], beta: f64) {
+        direction(p, z, beta);
+    }
 }
-/// rhs must vanish on all locked DOFs. Output is (iteration, true relative residual, status)
-/// 0 success, 1 iteration limit, 2 breakdown/nonfinite, 3 cancelled.
+
+pub fn dot(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    // Pairwise sums keep roundoff from growing linearly with mesh size.
+    if a.len() > 512 {
+        let mid = a.len() / 2;
+        return dot(&a[..mid], &b[..mid]) + dot(&a[mid..], &b[mid..]);
+    }
+    let mut sum = [0.0; 3];
+    for i in 0..a.len() {
+        for k in 0..3 {
+            sum[k] += a[i][k] * b[i][k];
+        }
+    }
+    sum[0] + sum[1] + sum[2]
+}
+
+/// Update x and r, returning r^T r in the same pass over memory.
+pub fn step(
+    x: &mut [[f64; 3]],
+    r: &mut [[f64; 3]],
+    p: &[[f64; 3]],
+    ap: &[[f64; 3]],
+    alpha: f64,
+) -> f64 {
+    assert_eq!(x.len(), r.len());
+    assert_eq!(x.len(), p.len());
+    assert_eq!(x.len(), ap.len());
+    if x.len() > 512 {
+        let mid = x.len() / 2;
+        return step(&mut x[..mid], &mut r[..mid], &p[..mid], &ap[..mid], alpha)
+            + step(&mut x[mid..], &mut r[mid..], &p[mid..], &ap[mid..], alpha);
+    }
+    let mut sum = [0.0; 3];
+    for i in 0..x.len() {
+        for k in 0..3 {
+            x[i][k] += alpha * p[i][k];
+            r[i][k] -= alpha * ap[i][k];
+            sum[k] += r[i][k] * r[i][k];
+        }
+    }
+    sum[0] + sum[1] + sum[2]
+}
+
+pub fn direction(p: &mut [[f64; 3]], z: &[[f64; 3]], beta: f64) {
+    assert_eq!(p.len(), z.len());
+    for i in 0..p.len() {
+        for k in 0..3 {
+            p[i][k] = z[i][k] + beta * p[i][k];
+        }
+    }
+}
+
+fn norm<O: Operator>(op: &O, v: &[[f64; 3]]) -> f64 {
+    let squared = op.dot(v, v);
+    if squared >= f64::MIN_POSITIVE && squared.is_finite() {
+        return squared.sqrt();
+    }
+    // A nonzero tiny load or residual must not masquerade as zero when squared.
+    let mut scale = 0.0;
+    for i in 0..v.len() {
+        for k in 0..3 {
+            let a = v[i][k].abs();
+            if !a.is_finite() {
+                return a;
+            }
+            if a > scale {
+                scale = a;
+            }
+        }
+    }
+    if scale == 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..v.len() {
+        for k in 0..3 {
+            let a = v[i][k] / scale;
+            sum += a * a;
+        }
+    }
+    scale * sum.sqrt()
+}
+
+fn residual<O: Operator>(
+    op: &O,
+    rhs: &[[f64; 3]],
+    x: &[[f64; 3]],
+    r: &mut [[f64; 3]],
+    rhs_norm: f64,
+) -> f64 {
+    op.apply(x, r);
+    for i in 0..r.len() {
+        for k in 0..3 {
+            r[i][k] = rhs[i][k] - r[i][k];
+        }
+    }
+    norm(op, r) / rhs_norm
+}
+
+/// Preconditioned conjugate gradients. Initial x and rhs vanish on locked DOFs.
+/// Returns (completed iterations, true relative residual, status). Status 0
+/// converged, 1 iteration limit, 2 breakdown/nonfinite input, 3 cancelled.
+/// The zero-load problem has the exact solution x = 0 and residual 0.
 pub fn pcg<O: Operator>(
-    _op: &O,
-    _rhs: &[[f64; 3]],
-    _x: &mut [[f64; 3]],
-    _rtol: f64,
-    _max_iter: usize,
+    op: &O,
+    rhs: &[[f64; 3]],
+    x: &mut [[f64; 3]],
+    rtol: f64,
+    max_iter: usize,
 ) -> (usize, f64, u8) {
-    todo!()
+    if x.len() != rhs.len() || !rtol.is_finite() || rtol <= 0.0 {
+        return (0, f64::INFINITY, 2);
+    }
+    let mut zero_guess = true;
+    for i in 0..x.len() {
+        for k in 0..3 {
+            if !x[i][k].is_finite() {
+                return (0, f64::INFINITY, 2);
+            }
+            if x[i][k] != 0.0 {
+                zero_guess = false;
+            }
+        }
+    }
+    let rhs_norm = norm(op, rhs);
+    if !rhs_norm.is_finite() {
+        return (0, f64::INFINITY, 2);
+    }
+    if rhs_norm == 0.0 {
+        x.fill([0.0; 3]);
+        return (0, 0.0, if op.progress(0, 0.0) { 0 } else { 3 });
+    }
+
+    let mut r = vec![[0.0; 3]; rhs.len()];
+    let mut relative = if zero_guess {
+        r.copy_from_slice(rhs);
+        1.0
+    } else {
+        residual(op, rhs, x, &mut r, rhs_norm)
+    };
+
+    // Three work vectors in total. The preconditioned residual z is dead
+    // once the direction is formed, so its storage then holds A p.
+    let mut work = vec![[0.0; 3]; rhs.len()];
+    let mut p = vec![[0.0; 3]; rhs.len()];
+    let mut iteration = 0;
+    let mut rho = 0.0;
+    let mut restart = true;
+    let mut fresh = true;
+    let status = loop {
+        if !relative.is_finite() {
+            break 2;
+        }
+        if !op.progress(iteration, relative) {
+            break 3;
+        }
+        if relative <= rtol {
+            break 0;
+        }
+        if iteration == max_iter {
+            break 1;
+        }
+
+        op.precondition(&r, &mut work);
+        let next_rho = op.dot(&r, &work);
+        if !next_rho.is_finite() || next_rho <= 0.0 {
+            break 2;
+        }
+        if restart {
+            p.copy_from_slice(&work);
+        } else {
+            let beta = next_rho / rho;
+            if !beta.is_finite() {
+                break 2;
+            }
+            op.direction(&mut p, &work, beta);
+        }
+        rho = next_rho;
+        op.apply(&p, &mut work);
+        let curvature = op.dot(&p, &work);
+        if !curvature.is_finite() || curvature <= 0.0 {
+            break 2;
+        }
+        let alpha = rho / curvature;
+        if !alpha.is_finite() || alpha <= 0.0 {
+            break 2;
+        }
+        relative = op.step(x, &mut r, &p, &work, alpha).sqrt() / rhs_norm;
+        iteration += 1;
+
+        // Verify every apparent convergence and periodically replace r to
+        // bound drift. Preserve conjugacy unless the estimate has broken down.
+        restart = relative <= rtol;
+        fresh = restart || iteration == max_iter || iteration % 128 == 0;
+        if fresh {
+            relative = residual(op, rhs, x, &mut r, rhs_norm);
+        }
+    };
+    if !fresh {
+        relative = residual(op, rhs, x, &mut r, rhs_norm);
+    }
+    (iteration, relative, status)
 }
