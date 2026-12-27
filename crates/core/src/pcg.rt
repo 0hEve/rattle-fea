@@ -1,0 +1,17 @@
+pub trait Operator {
+    fn apply(&self, x: &[[f64; 3]], y: &mut [[f64; 3]]);
+    fn precondition(&self, r: &[[f64; 3]], z: &mut [[f64; 3]]);
+    /// Report residual and return false to stop.
+    fn progress(&self, iteration: usize, relative: f64) -> bool;
+}
+/// rhs must vanish on all locked DOFs. Output is (iteration, true relative residual, status)
+/// 0 success, 1 iteration limit, 2 breakdown/nonfinite, 3 cancelled.
+pub fn pcg<O: Operator>(
+    _op: &O,
+    _rhs: &[[f64; 3]],
+    _x: &mut [[f64; 3]],
+    _rtol: f64,
+    _max_iter: usize,
+) -> (usize, f64, u8) {
+    todo!()
+}
