@@ -4,7 +4,7 @@ use anyhow::{anyhow, ensure, Result};
 use std::collections::HashMap;
 
 #[path = "boundary/integration.rt"]
-mod integration;
+pub(crate) mod integration;
 mod supports;
 
 use integration::{area_vector, body_force, difference, dot, surface_force, volume_mm3};

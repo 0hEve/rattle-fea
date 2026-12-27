@@ -250,6 +250,7 @@ mod face_checks;
 pub mod grid;
 #[path = "kernel.rt"]
 pub mod kernel;
+mod means;
 pub mod mesh;
 #[path = "pcg.rt"]
 pub mod pcg;
@@ -262,6 +263,7 @@ pub use boundary::{materials, prepare};
 pub use export::{write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binary};
 pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
+pub use means::{field_means, FieldMeans};
 pub use mesh::{build_mesh, mesh_stats};
 pub use solve::solve;
 
