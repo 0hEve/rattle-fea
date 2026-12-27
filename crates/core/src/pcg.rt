@@ -86,9 +86,9 @@ fn norm<O: Operator>(op: &O, v: &[[f64; 3]]) -> f64 {
     }
     // A nonzero tiny load or residual must not masquerade as zero when squared.
     let mut scale = 0.0;
-    for i in 0..v.len() {
-        for k in 0..3 {
-            let a = v[i][k].abs();
+    for node in v {
+        for &value in node {
+            let a = value.abs();
             if !a.is_finite() {
                 return a;
             }
@@ -101,9 +101,9 @@ fn norm<O: Operator>(op: &O, v: &[[f64; 3]]) -> f64 {
         return 0.0;
     }
     let mut sum = 0.0;
-    for i in 0..v.len() {
-        for k in 0..3 {
-            let a = v[i][k] / scale;
+    for node in v {
+        for &value in node {
+            let a = value / scale;
             sum += a * a;
         }
     }
@@ -141,12 +141,12 @@ pub fn pcg<O: Operator>(
         return (0, f64::INFINITY, 2);
     }
     let mut zero_guess = true;
-    for i in 0..x.len() {
-        for k in 0..3 {
-            if !x[i][k].is_finite() {
+    for node in x.iter() {
+        for &value in node {
+            if !value.is_finite() {
                 return (0, f64::INFINITY, 2);
             }
-            if x[i][k] != 0.0 {
+            if value != 0.0 {
                 zero_guess = false;
             }
         }
@@ -216,6 +216,10 @@ pub fn pcg<O: Operator>(
         }
         relative = op.step(x, &mut r, &p, &work, alpha).sqrt() / rhs_norm;
         iteration += 1;
+        if !relative.is_finite() {
+            fresh = false;
+            break 2;
+        }
 
         // Verify every apparent convergence and periodically replace r to
         // bound drift. Preserve conjugacy unless the estimate has broken down.

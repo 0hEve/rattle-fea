@@ -63,11 +63,11 @@ pub fn strain(g: [[f64; 3]; 4], u: [[f64; 3]; 4]) -> [f64; 6] {
 }
 
 pub fn stress(e: [f64; 6], lambda: f64, mu: f64) -> [f64; 6] {
-    let pressure_term = lambda * (e[0] + e[1] + e[2]);
+    let volumetric = lambda * (e[0] + e[1] + e[2]);
     [
-        pressure_term + 2.0 * mu * e[0],
-        pressure_term + 2.0 * mu * e[1],
-        pressure_term + 2.0 * mu * e[2],
+        volumetric + 2.0 * mu * e[0],
+        volumetric + 2.0 * mu * e[1],
+        volumetric + 2.0 * mu * e[2],
         mu * e[3],
         mu * e[4],
         mu * e[5],
@@ -79,8 +79,8 @@ pub fn stress(e: [f64; 6], lambda: f64, mu: f64) -> [f64; 6] {
 pub fn von_mises(s: [f64; 6]) -> f64 {
     let mut d = [s[0] - s[1], s[1] - s[2], s[2] - s[0], s[3], s[4], s[5]];
     let mut scale = 0.0;
-    for i in 0..6 {
-        let a = d[i].abs();
+    for &value in &d {
+        let a = value.abs();
         if !a.is_finite() {
             return a;
         }
@@ -91,8 +91,8 @@ pub fn von_mises(s: [f64; 6]) -> f64 {
     if scale == 0.0 {
         return 0.0;
     }
-    for i in 0..6 {
-        d[i] /= scale;
+    for value in &mut d {
+        *value /= scale;
     }
     let normal = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let shear = d[3] * d[3] + d[4] * d[4] + d[5] * d[5];
@@ -108,8 +108,8 @@ pub fn block(gi: [f64; 3], gj: [f64; 3], volume: f64, lambda: f64, mu: f64) -> [
             k[a][b] = lambda * (gi[a] * gj[b]) + mu * (gj[a] * gi[b]);
         }
         k[a][a] += diagonal;
-        for b in 0..3 {
-            k[a][b] *= volume;
+        for value in &mut k[a] {
+            *value *= volume;
         }
     }
     k
