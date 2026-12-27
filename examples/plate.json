@@ -1,0 +1,11 @@
+{
+  "geometry": {"kind":"step", "path":"cad/plate.step"},
+  "mesh": {"size_mm":1.65},
+  "material": {
+    "name": "Structural steel", "young_mpa": 200000, "poisson": 0.3,
+    "density_kg_m3": 7850, "yield_mpa": 250
+  },
+  "constraints": [{"face":"step:1","lock":[true,true,true]}],
+  "loads": [{"kind":"force","face":"step:6","total_n":[1000,0,0]}],
+  "solver": {"relative_tolerance":1e-10,"max_iterations":5000}
+}
