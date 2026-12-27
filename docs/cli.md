@@ -103,7 +103,16 @@ A sibling `warnings_truncated` flag marks shortened lists or entries.
 | `--summary FILE` | Exactly the JSON written to stdout |
 | `--nodes-csv FILE` | Node ID, original XYZ in mm, signed XYZ displacements and magnitude in mm, XYZ support reactions in N |
 | `--elements-csv FILE` | Element ID, four node IDs in mesh order, centroid XYZ in mm, xx, yy, zz, xy, yz, zx stresses and von Mises stress in MPa |
-| `--vtu FILE` | [VTK XML unstructured grid](https://docs.vtk.org/en/latest/vtk_file_formats/vtkxml_file_format.html) with the undeformed coordinates, tetrahedra and all result fields |
+| `--vtu FILE` | ASCII [VTK XML unstructured grid](https://docs.vtk.org/en/latest/vtk_file_formats/vtkxml_file_format.html) with the undeformed coordinates, tetrahedra and all result fields |
+| `--vtu-binary FILE` | The same grid and fields with uncompressed binary arrays for faster export |
+
+Use a `.vtu` filename for either grid. You can request both formats from one
+solve by giving them distinct paths. For example, run
+`./target/release/rattle solve examples/beam.json --vtu-binary target/beam-fast.vtu`.
+The binary file appends raw little-endian arrays with UInt64 byte counts.
+Both formats use Float64 for coordinates and results, Int64 for IDs,
+connectivity and offsets, and UInt8 for cell types. Choose ASCII for tools
+that require a plain XML document. Raw binary data needs a VTK-aware reader.
 
 CSV rows after the header are entirely numeric. All exports stream to disk
 with a fixed-size buffer and round-trip precision for floating-point values.
@@ -116,8 +125,15 @@ Open the VTU in ParaView, click **Apply** and colour by cell data
 vectors `displacement_mm`. A scale factor of 1 shows physical displacements.
 Label any exaggeration. Point data also includes `displacement_magnitude_mm`,
 `reaction_n` and `node_id`. Use `element_id` to match a cell to its CSV row.
-The reader checks used VTK 9.7.3.
 Check force balance and mesh refinement before interpreting stress peaks.
+
+To compare the two encodings, build the release CLI and run
+`uv run --python 3.13 tools/validation/vtu.py --runs 3` from the repository root.
+The [reader check](../tools/validation/vtu.py) uses VTK 9.7.3 and NumPy 2.5.5
+to compare all 11 arrays on the beam and a mesh with four times as many
+divisions per axis. It reports file sizes and median writing times from the
+CLI's per-file staging messages. These exclude meshing, solving, publication
+and reading the results. Each run uses a temporary directory.
 
 ## Check the standalone Rattle solver
 

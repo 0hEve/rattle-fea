@@ -599,6 +599,17 @@ fn picking_the_solved_surface_uses_face_id_and_probes_the_current_mesh() {
 }
 
 #[test]
+fn solved_export_menu_offers_both_grid_encodings() {
+    let mut ui = UiTest::new();
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    ui.click("Export");
+    let labels = ui.visible_text();
+    assert!(labels.iter().any(|s| s == "Volume mesh  .vtu"));
+    assert!(labels.iter().any(|s| s == "Binary volume mesh  .vtu"));
+}
+
+#[test]
 fn export_workers_publish_the_current_core_fields() {
     use jobs::{Export, Work};
     let mut doc = Document::new(Study::default(), "Bar".into(), None, 0);
@@ -607,7 +618,12 @@ fn export_workers_publish_the_current_core_fields() {
     let dir = tempfile::tempdir().unwrap();
     let mesh = doc.meshed.as_ref().unwrap().mesh.clone();
     let solution = doc.solution.as_ref().unwrap().clone();
-    for kind in [Export::Nodes, Export::Elements, Export::Vtu] {
+    for kind in [
+        Export::Nodes,
+        Export::Elements,
+        Export::Vtu,
+        Export::VtuBinary,
+    ] {
         let path = dir
             .path()
             .join(format!("{}.{}", kind.name(), kind.extension()));
@@ -624,9 +640,10 @@ fn export_workers_publish_the_current_core_fields() {
             Export::Nodes => rattle_core::write_nodes_csv(&mut expected, &mesh, &solution),
             Export::Elements => rattle_core::write_elements_csv(&mut expected, &mesh, &solution),
             Export::Vtu => rattle_core::write_vtu(&mut expected, &mesh, &solution),
+            Export::VtuBinary => rattle_core::write_vtu_binary(&mut expected, &mesh, &solution),
         }
         .unwrap();
         assert_eq!(std::fs::read(path).unwrap(), expected);
     }
-    assert_eq!(dir.path().read_dir().unwrap().count(), 3);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 4);
 }
