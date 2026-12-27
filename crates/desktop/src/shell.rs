@@ -137,7 +137,9 @@ impl Desktop {
     fn face_selected(&mut self) {
         if let Some(face) = self.edit.as_mut().and_then(|e| e.entry.face_mut()) {
             face.clone_from(self.doc.selected.as_ref().unwrap());
-        } else if !self.has_draft() {
+        } else if !self.has_draft()
+            && (self.tab != Tab::Mesh || matches!(self.geometry, Geometry::Block { .. }))
+        {
             self.go(Tab::Faces);
         }
     }
@@ -169,8 +171,18 @@ impl Desktop {
         self.edit(entry, None);
     }
 
+    fn face_ids_changed(&self) -> bool {
+        self.geometry != self.doc.study.geometry
+            || (matches!(self.geometry, Geometry::Stl { .. })
+                && self.settings.feature_angle_deg != self.doc.study.mesh.feature_angle_deg)
+    }
+
     fn remesh(&mut self) {
-        let next = OnMesh::Remesh(self.geometry.clone(), self.settings.clone());
+        let mut settings = self.settings.clone();
+        if self.face_ids_changed() {
+            settings.face_sizes.clear();
+        }
+        let next = OnMesh::Remesh(self.geometry.clone(), settings);
         if !matches!(self.geometry, Geometry::Block { .. }) && self.doc.has_face_assignments() {
             self.dialog = Some(Dialog::Remesh(next));
         } else {

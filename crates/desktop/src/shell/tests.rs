@@ -2,6 +2,8 @@ use super::*;
 use crate::viewport::Pick;
 use std::time::Instant;
 
+mod face_sizing;
+
 fn finish(doc: &mut Document) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while doc.job.is_some() {
