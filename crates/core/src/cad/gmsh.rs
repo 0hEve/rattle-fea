@@ -81,7 +81,7 @@ fn locate() -> Result<PathBuf> {
     )
 }
 
-fn script(source: Source, settings: &MeshSettings, split: bool) -> String {
+fn script(source: Source, settings: &MeshSettings, fields: &str, split: bool) -> String {
     let shape = match source {
         Source::Step => r#"SetFactory("OpenCASCADE");
 Geometry.OCCTargetUnit = "MM";
@@ -132,7 +132,7 @@ Mesh.ElementOrder = 1;
 Mesh.Reproducible = 1;
 Mesh.Renumber = 1;
 Mesh.SaveAll = 1;
-Mesh 2;
+{fields}Mesh 2;
 If (Mesh.NbNodes > limit)
   Error("Surface mesh exceeds max_nodes=%g. Increase size_mm or min_size_mm.", limit);
 EndIf
@@ -212,13 +212,19 @@ fn execute(gmsh: &Path, work: &Path, geo: String) -> Result<(ExitStatus, String)
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-pub(super) fn run(work: &Path, source: Source, settings: &MeshSettings) -> Result<Vec<String>> {
+pub(super) fn run(
+    work: &Path,
+    source: Source,
+    settings: &MeshSettings,
+    fields: &str,
+) -> Result<Vec<String>> {
     let kind = match source {
         Source::Step => "STEP",
         Source::Stl { .. } => "STL",
     };
     let gmsh = locate()?;
-    let (mut status, mut diagnostics) = execute(&gmsh, work, script(source, settings, false))?;
+    let (mut status, mut diagnostics) =
+        execute(&gmsh, work, script(source, settings, fields, false))?;
     let mut warnings = Vec::new();
     // Splitting every patch can divide even rectangular end faces in Gmsh 4.
     // Retry only when a smooth patch (e.g. a sphere) needs multiple charts.
@@ -226,7 +232,7 @@ pub(super) fn run(work: &Path, source: Source, settings: &MeshSettings) -> Resul
         && matches!(source, Source::Stl { .. })
         && diagnostics.to_ascii_lowercase().contains("parametriz")
     {
-        (status, diagnostics) = execute(&gmsh, work, script(source, settings, true))?;
+        (status, diagnostics) = execute(&gmsh, work, script(source, settings, fields, true))?;
         warnings.push(
             "Gmsh had to split curved STL patches. Inspect all face IDs before applying loads."
                 .into(),

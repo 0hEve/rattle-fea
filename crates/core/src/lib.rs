@@ -20,6 +20,7 @@ impl Sum {
 }
 
 pub const MAX_NODES: usize = 1_000_000;
+pub const MAX_FACE_SIZES: usize = 32;
 pub type Progress<'a> = dyn Fn(usize, f64) + Send + Sync + 'a;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -40,11 +41,26 @@ pub enum Geometry {
     Stl { path: PathBuf, scale_to_mm: f64 },
 }
 
+/// Target spacing on a CAD face, recovering to the global spacing at distance_mm.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FaceSize {
+    pub face: String,
+    pub size_mm: f64,
+    pub distance_mm: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MeshSettings {
     pub size_mm: f64,
     pub min_size_mm: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "cad::sizing::deserialize"
+    )]
+    pub face_sizes: Vec<FaceSize>,
     pub divisions: Option<[usize; 3]>,
     pub curvature_samples: usize,
     pub feature_angle_deg: f64,
@@ -56,6 +72,7 @@ impl Default for MeshSettings {
         Self {
             size_mm: 4.0,
             min_size_mm: None,
+            face_sizes: Vec::new(),
             divisions: None,
             curvature_samples: 20,
             feature_angle_deg: 40.0,
@@ -106,6 +123,9 @@ pub struct Study {
     pub constraints: Vec<Constraint>,
     #[serde(default)]
     pub loads: Vec<Load>,
+    /// Geometry of assigned CAD faces when last confirmed. Older studies have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_checks: Vec<FaceCheck>,
     #[serde(default)]
     pub solver: SolveOptions,
 }
@@ -125,6 +145,7 @@ impl Default for Study {
                 face: "x+".into(),
                 total_n: [0., 0., -500.],
             }],
+            face_checks: Vec::new(),
             solver: SolveOptions::default(),
         }
     }
@@ -225,6 +246,7 @@ pub struct Solution {
 pub mod boundary;
 pub mod cad;
 pub mod export;
+mod face_checks;
 pub mod grid;
 #[path = "kernel.rt"]
 pub mod kernel;
@@ -237,6 +259,7 @@ pub mod solve;
 pub mod sparse;
 pub use boundary::{materials, prepare};
 pub use export::{write_elements_csv, write_nodes_csv, write_vtu};
+pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
 pub use mesh::{build_mesh, mesh_stats};
 pub use solve::solve;

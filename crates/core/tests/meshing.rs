@@ -298,7 +298,7 @@ fn reject_bad_sizes_counts_and_limits_before_allocation() {
             &cube,
             &MeshSettings {
                 size_mm: bad,
-                ..settings
+                ..settings.clone()
             }
         )
         .is_err());
@@ -306,7 +306,7 @@ fn reject_bad_sizes_counts_and_limits_before_allocation() {
             &cube,
             &MeshSettings {
                 min_size_mm: Some(bad),
-                ..settings
+                ..settings.clone()
             }
         )
         .is_err());

@@ -88,6 +88,13 @@ paths. Hover over the short file label in the inspector to see the full path.
 Keep the JSON and its referenced geometry together when handing it to an
 agent. Open the saved file again to load changes made by another program.
 
+Saving a CAD study records [measurements of assigned faces](cad.md#saved-face-checks).
+If a face has changed on reopen, **Diagnostics** identifies it. The mesh and
+assignments stay visible. Inspect the new faces, delete all entries using a
+stale ID and add them again on the intended surfaces. To start over, choose
+**Mesh**, **Remesh**, then **Clear assignments and mesh**. Solve and save
+are blocked while an assigned face still fails its check.
+
 Editing a material, solver setting, support or load invalidates the solution.
 After a successful remesh, picks and results are cleared. Block face names
 remain stable. For imported geometry, a reused tag may describe a different

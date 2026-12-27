@@ -1,6 +1,7 @@
 //! Host-side CAD import. Only generated commands and fixed basenames reach Gmsh.
 mod gmsh;
 mod msh;
+pub(crate) mod sizing;
 mod stl;
 mod topology;
 mod units;
@@ -23,6 +24,7 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         }
         Geometry::Block { .. } => bail!("Use build_mesh for a block, not CAD import"),
     };
+    let fields = sizing::fields(kind, settings)?;
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     ensure!(
         ext.eq_ignore_ascii_case(kind) || (kind == "step" && ext.eq_ignore_ascii_case("stp")),
@@ -60,7 +62,7 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         unit_warning = units::stage(input, File::create(work.join("part.step"))?)?;
         gmsh::Source::Step
     };
-    let warnings = gmsh::run(work, source, settings)?;
+    let warnings = gmsh::run(work, source, settings, &fields)?;
     let file = File::open(work.join("solid.msh")).context("Gmsh did not produce a volume mesh")?;
     let (mut mesh, ids) = msh::read(file, settings.max_nodes, kind)?;
     mesh.warnings = warnings;
@@ -71,6 +73,9 @@ pub fn import(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
         mesh.warnings.push("STL is faceted. Verify the unit scale and inspect the remeshed patches before applying loads.".into());
     }
     mesh::describe_faces(&mut mesh, &ids)?;
+    for local in &settings.face_sizes {
+        mesh.face_index(&local.face)?;
+    }
     Ok(mesh)
 }
 
