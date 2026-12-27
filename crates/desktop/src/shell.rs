@@ -33,6 +33,7 @@ enum Tab {
 
 struct Display {
     field: Field,
+    convergence_axis: results::Axis,
     warp: f64,
     auto_warp: bool,
     wireframe: bool,
@@ -44,6 +45,7 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             field: Field::VonMises,
+            convergence_axis: results::Axis::Iteration,
             warp: 1.0,
             auto_warp: true,
             wireframe: false,

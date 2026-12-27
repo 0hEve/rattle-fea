@@ -117,10 +117,16 @@ does not change numerical values or exports. A surface click reports the
 picked node’s reference coordinates, displacement and reaction, plus the
 incident tetrahedron’s raw stress components in MPa.
 
-The graph shows relative residual on a logarithmic scale by iteration.
-The dashed line is the requested tolerance. Hover for a sample. Long solves
-keep a bounded set of samples, including the first and most recent. Elapsed
-solve time, the final residual, forces by axis and strain energy appear in
+In **Results**, the convergence graph plots relative residual on a logarithmic
+scale. Select **Iteration** (the default) or **Time** below the graph during
+or after a solve. **Time** places each sample at its measured elapsed time
+(µs, ms or s). The clock starts with the solve worker, so setup can
+leave a gap before the first sample. The final point uses the checked residual
+at completion. Hover to inspect both coordinates and the residual. The dashed
+line marks the requested tolerance. Long solves keep a bounded set of samples,
+including the first and most recent.
+
+Elapsed solve time, the final residual, forces by axis and strain energy appear in
 **Results**. Check force balance and [mesh convergence](convergence.md) before
 interpreting a stress peak. The model assumes small displacement and linear
 elasticity.
