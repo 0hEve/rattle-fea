@@ -225,6 +225,8 @@ pub struct Summary {
     pub max_displacement_node: usize,
     pub max_von_mises_mpa: f64,
     pub max_von_mises_element: usize,
+    /// Vertices of the peak element with at least one restrained axis (0–4).
+    pub max_von_mises_restrained_vertices: usize,
     /// Peak raw von Mises stress divided by the optional reference yield strength.
     pub yield_ratio: Option<f64>,
     pub applied_n: V3,
@@ -254,6 +256,7 @@ mod face_checks;
 pub mod grid;
 #[path = "kernel.rt"]
 pub mod kernel;
+mod means;
 pub mod mesh;
 #[path = "pcg.rt"]
 pub mod pcg;
@@ -266,6 +269,7 @@ pub use boundary::{materials, prepare};
 pub use export::{write_elements_csv, write_nodes_csv, write_vtu, write_vtu_binary};
 pub use face_checks::FaceCheck;
 pub use kernel::{elastic_strain, principal_stresses, von_mises, Tensor, V3};
+pub use means::{field_means, FieldMeans};
 pub use mesh::{build_mesh, mesh_stats};
 pub use solve::solve;
 

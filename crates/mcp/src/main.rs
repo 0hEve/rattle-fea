@@ -6,6 +6,7 @@ mod protocol;
 mod results;
 mod schema;
 mod studies;
+mod view;
 
 use std::path::PathBuf;
 

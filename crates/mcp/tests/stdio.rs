@@ -22,7 +22,7 @@ fn modern_discovery_inline_requests_and_legacy_handshake() {
     assert!(result["ttlMs"].is_number() && result["cacheScope"] == "public");
     let list = c.rpc("tools/list", json!({"_meta":meta()}));
     let tools = &list["result"]["tools"];
-    assert_eq!(tools.as_array().unwrap().len(), 12);
+    assert_eq!(tools.as_array().unwrap().len(), 13);
     for tool in tools.as_array().unwrap() {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["outputSchema"]["type"], "object");
@@ -235,11 +235,15 @@ fn filtered_face_expectations_are_checked_before_paging_and_committing() {
         "expect_faces":[{"id":"missing","expect_count":1}]}),
         "face_count",
     );
-    c.error(
+    let budget = c.error(
         "study_edit",
         json!({"study_id":id,"expected_revision":1,"mesh":{"max_nodes":10}}),
         "mesh_error",
     );
+    assert_eq!(budget["stage"], "block");
+    assert_eq!(budget["max_nodes"], 10);
+    assert_eq!(budget["observed_nodes"], 99);
+    assert!(budget["hint"].as_str().unwrap().contains("divisions"));
     let mut edit = json!({"study_id":id,"expected_revision":1,"mesh":{"size_mm":5},
         "expect_faces":[{"id":"x+","expect_count":1}],"dry_run":true});
     let preview = c.ok("study_edit", edit.clone());

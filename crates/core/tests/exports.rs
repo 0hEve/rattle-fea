@@ -35,6 +35,7 @@ fn fixture() -> (Mesh, Solution) {
             max_displacement_node: 1,
             max_von_mises_mpa: 271f64.sqrt(),
             max_von_mises_element: 0,
+            max_von_mises_restrained_vertices: 1,
             yield_ratio: None,
             applied_n: [10., -2., 3.],
             reaction_n: [-10., 2., -3.],

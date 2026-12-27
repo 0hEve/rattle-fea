@@ -73,6 +73,30 @@ fn three_cells_and_distorted_cells_warn_independently_before_and_after_solving()
 }
 
 #[test]
+fn peak_counts_vertices_once_for_full_and_partial_restraints() {
+    let (mut study, mesh) = block([20., 4., 8.], [5, 1, 2]);
+    // The peak shares an edge with the clamp. Each vertex locks three axes.
+    let clamped = run(&mesh, &study).summary;
+    assert_eq!(clamped.max_von_mises_restrained_vertices, 2);
+    assert_eq!(clamped.warnings, mesh.warnings);
+
+    // One cell across Y puts every vertex on a side plane. The clamp and
+    // side restraints overlap, and the remaining vertices lock only Y.
+    for face in ["y-", "y+"] {
+        study.constraints.push(Constraint {
+            face: face.into(),
+            lock: [false, true, false],
+        });
+    }
+    let guided = run(&mesh, &study).summary;
+    assert_eq!(guided.max_von_mises_restrained_vertices, 4);
+    assert!(guided
+        .warnings
+        .iter()
+        .any(|w| w.contains("Partial restraints")));
+}
+
+#[test]
 fn tensile_bar_with_extra_load_applied_directly_on_clamp() {
     let (mut s, m) = block([100., 10., 10.], [20, 2, 2]);
     s.material.poisson = 0.;
