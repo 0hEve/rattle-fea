@@ -1,5 +1,5 @@
 //! Volume meshing and geometry measurements, in millimetres.
-use crate::{cad, Face, Geometry, Mesh, MeshSettings, MeshStats, MAX_NODES, V3};
+use crate::{cad, Cancel, Face, Geometry, Mesh, MeshSettings, MeshStats, MAX_NODES, V3};
 use anyhow::{ensure, Context, Result};
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -47,6 +47,17 @@ impl std::error::Error for NodeLimit {}
 /// A block uses explicit division counts when supplied. Otherwise each axis
 /// gets enough cells to keep its spacing at or below the target size.
 pub fn build_mesh(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> {
+    build_mesh_cancellable(geometry, settings, &Cancel::default())
+}
+
+/// Like [`build_mesh`], but check the flag between phases and while Gmsh runs.
+/// Set it to true to stop this build. No partial mesh is returned.
+pub fn build_mesh_cancellable(
+    geometry: &Geometry,
+    settings: &MeshSettings,
+    cancel: &Cancel,
+) -> Result<Mesh> {
+    check_cancel(cancel)?;
     ensure!(
         (1..=MAX_NODES).contains(&settings.max_nodes),
         "max_nodes must be between 1 and {MAX_NODES}"
@@ -62,15 +73,26 @@ pub fn build_mesh(geometry: &Geometry, settings: &MeshSettings) -> Result<Mesh> 
         );
     }
     let mesh = match geometry {
-        Geometry::Block { size_mm } => block::generate(*size_mm, settings)?,
-        Geometry::Step { .. } | Geometry::Stl { .. } => cad::import(geometry, settings)?,
+        Geometry::Block { size_mm } => block::generate(*size_mm, settings, cancel)?,
+        Geometry::Step { .. } | Geometry::Stl { .. } => {
+            cad::import_cancellable(geometry, settings, cancel)?
+        }
     };
+    check_cancel(cancel)?;
     ensure!(
         mesh.nodes.len() <= settings.max_nodes,
         "mesh exceeds the {} node limit",
         settings.max_nodes
     );
     Ok(mesh)
+}
+
+pub(crate) fn check_cancel(cancel: &Cancel) -> Result<()> {
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "Meshing cancelled"
+    );
+    Ok(())
 }
 
 fn sub(a: V3, b: V3) -> V3 {

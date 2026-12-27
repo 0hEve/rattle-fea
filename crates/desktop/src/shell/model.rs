@@ -98,6 +98,7 @@ impl Refinement {
 
 pub enum OnMesh {
     Inspect,
+    Opening(Box<Document>),
     Solve,
     Remesh(Geometry, MeshSettings),
     Refine(Refinement),
@@ -105,6 +106,7 @@ pub enum OnMesh {
 
 pub enum Change {
     None,
+    Restored,
     Meshed,
     Solved,
 }
@@ -247,6 +249,7 @@ impl Document {
     }
 
     pub fn inputs_changed(&mut self) {
+        self.keep_open_study();
         self.dirty = true;
         self.error = self.check_assignments().err().map(|e| format!("{e:#}"));
         self.notice = "Inputs changed. Solve to update results.".into();
@@ -281,6 +284,35 @@ impl Document {
         self.start(Work::Mesh(geometry.clone(), settings.clone(), source))?;
         self.after_mesh = next;
         Ok(())
+    }
+
+    pub fn replace(&mut self, mut next: Self, example: bool) -> Result<()> {
+        next.start_mesh(if example {
+            OnMesh::Solve
+        } else {
+            OnMesh::Inspect
+        })?;
+        let mut previous = std::mem::replace(self, next);
+        if !matches!(self.study.geometry, Geometry::Block { .. }) {
+            // Until the CAD import finishes, retain at most one displayed study.
+            // Never bring back a worker or its queued results on cancellation.
+            previous.job = None;
+            match std::mem::replace(&mut previous.after_mesh, OnMesh::Inspect) {
+                OnMesh::Opening(original) => self.after_mesh = OnMesh::Opening(original),
+                _ if previous.meshed.is_some() => {
+                    self.after_mesh = OnMesh::Opening(Box::new(previous))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    // An edit to the opening study must survive even if it cancels the worker.
+    pub fn keep_open_study(&mut self) {
+        if matches!(self.after_mesh, OnMesh::Opening(_)) {
+            self.after_mesh = OnMesh::Inspect;
+        }
     }
 
     pub fn solve(&mut self) -> Result<()> {
@@ -353,7 +385,14 @@ impl Document {
         let job = self.job.take().unwrap();
         let next = std::mem::replace(&mut self.after_mesh, OnMesh::Inspect);
         match result? {
-            None => self.notice = "Cancelled".into(),
+            None => {
+                if let OnMesh::Opening(previous) = next {
+                    *self = *previous;
+                    self.notice = "Cancelled".into();
+                    return Ok(Change::Restored);
+                }
+                self.notice = "Cancelled".into();
+            }
             Some(Output::File(file, path)) => {
                 file.persist(&path)?;
                 self.notice = format!(
