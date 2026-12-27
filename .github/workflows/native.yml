@@ -41,14 +41,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux desktop dependencies
+      - name: Install Linux desktop and Gmsh dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgl-dev libegl-dev libssl-dev \
             libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libwayland-dev
+            libxkbcommon-dev libwayland-dev libglu1-mesa libgl1 libgomp1 \
+            libx11-6 libxext6 libxinerama1 libxfixes3 libxcursor1 libxft2 \
+            libxrender1 libfontconfig1 zlib1g
 
       - name: Install Rust
         run: |
@@ -64,7 +66,7 @@ jobs:
         run: tools/rattle/test
 
       - name: Compile and run the shared solver with Rattle
-        if: runner.os == 'macOS' && hashFiles('crates/core/src/main.rt') != ''
+        if: runner.os == 'macOS'
         run: tools/rattle/rattle-mac crates/core/src/main.rt
 
       - name: Test the workspace
@@ -74,10 +76,23 @@ jobs:
         with:
           python-version: "3.14.8"
 
-      - name: Build locked release binaries and package the desktop and CLIs
+      - name: Test the installer and install verified Gmsh for the runner
+        run: |
+          python -I tools/test_install_gmsh.py
+          installation=$(python -I tools/install-gmsh.py)
+          echo "$installation"
+          # Use the verified executable even if another Gmsh is on PATH.
+          printf 'RATTLE_GMSH=%s\n' "${installation#* at }" >> "$GITHUB_ENV"
+
+      - name: Check STEP and STL imports and solve both CAD bars
+        run: |
+          cargo test --locked -p rattle-core --test cad -- --ignored
+          cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
+
+      - name: Build locked releases and solve examples from the extracted package
         run: |
           python -m pip install --only-binary=:all: --require-hashes -r packaging/requirements.txt
-          python packaging/package.py
+          python packaging/package.py --check-cad
 
       - name: Upload the portable archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

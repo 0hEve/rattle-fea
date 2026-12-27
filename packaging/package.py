@@ -24,6 +24,19 @@ PLATFORMS = {
     "x86_64-pc-windows-msvc": "windows-x64",
     "x86_64-unknown-linux-gnu": "linux-x64",
 }
+# Keep an explicit list. Local models and generated results can coexist with
+# the project examples and must never be shipped by a recursive directory copy.
+EXAMPLES = (
+    "bar.json",
+    "beam.json",
+    "bar-step.json",
+    "bar-stl.json",
+    "plate.json",
+    "cad/bar.step",
+    "cad/bar.stl",
+    "cad/plate.step",
+    "cad/plate.stl",
+)
 
 
 def run(*args, cwd=ROOT):
@@ -106,6 +119,20 @@ def mac_app(desktop, folder, version):
 
 def stage(release, folder, platform, version):
     folder.mkdir()
+    shutil.copy(HERE / "GETTING_STARTED.txt", folder)
+    shutil.copy(ROOT / "tools/install-gmsh.py", folder)
+    examples = ROOT / "examples"
+    files = EXAMPLES
+    if (examples / "bracket/bracket.json").is_file():
+        files += ("bracket/bracket.json", "bracket/bracket.step")
+    for name in files:
+        source = examples / name
+        if source.resolve() != source:
+            raise SystemExit(f"Refusing a linked example: {name}")
+        destination = folder / "examples" / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+
     suffix = ".exe" if platform == "windows-x64" else ""
     for name in ("rattle", "rattle-mcp"):
         shutil.copy(release / (name + suffix), folder)
@@ -163,12 +190,46 @@ def verify(package, folder, platform):
             mode_changed = platform != "windows-x64" and mode(file) != mode(extracted)
             if mode_changed or not filecmp.cmp(file, extracted, shallow=False):
                 raise SystemExit(f"Archive changed the contents or executable bit of {file.name}")
+    return check / folder.name
+
+
+def smoke_test(folder, platform, check_cad):
+    suffix = ".exe" if platform == "windows-x64" else ""
+    desktop = folder / ("rattle-desktop" + suffix)
+    if platform == "macos-arm64":
+        desktop = folder / "Rattle FEA.app/Contents/MacOS/rattle-desktop"
+    # Wait for the process directly. A Windows GUI executable may have no console.
+    subprocess.run(
+        [desktop, "--help"], cwd=folder, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True, timeout=30,
+    )
+
+    cli = folder / ("rattle" + suffix)
+    studies = ["bar.json"]
+    if check_cad:
+        studies.extend(["bar-step.json", "bar-stl.json"])
+    for study in studies:
+        command = [cli, "solve", "examples/" + study]
+        report = json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+        result = report["summary"]
+        if not (
+            result["relative_residual"] <= report["solver"]["relative_tolerance"]
+            and abs(result["max_displacement_mm"] - 0.005) < 5e-9
+            and abs(result["max_von_mises_mpa"] - 10.0) < 1e-5
+            and abs(result["reaction_n"][0] + 1000.0) < 0.001
+        ):
+            raise SystemExit(f"Packaged CLI failed the axial check for {study}: {result}")
+        print(f"Packaged CLI solved {study} within the axial reference tolerances.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, default=ROOT / "dist")
-    out = parser.parse_args().out_dir.resolve()
+    parser.add_argument(
+        "--check-cad", action="store_true", help="also solve the STEP and STL bars with installed Gmsh"
+    )
+    args = parser.parse_args()
+    out = args.out_dir.resolve()
     rustc = subprocess.check_output(["rustc", "-vV"], text=True, cwd=ROOT)
     host = next(line.split()[1] for line in rustc.splitlines() if line.startswith("host: "))
     if host not in PLATFORMS:
@@ -185,7 +246,8 @@ def main():
         folder = work / f"rattle-fea-{version}-{platform}"
         stage(release, folder, platform, version)
         package = archive(folder, platform)
-        verify(package, folder, platform)
+        extracted = verify(package, folder, platform)
+        smoke_test(extracted, platform, args.check_cad)
         print(package.replace(out / package.name))
 
 

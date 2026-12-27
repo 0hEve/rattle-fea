@@ -1,0 +1,48 @@
+Rattle FEA
+==========
+
+Extract the entire folder before you start. Open Rattle FEA.app on macOS,
+rattle-desktop.exe on Windows or ./rattle-desktop on Linux. Keep the examples
+folder together so each study can find its CAD file.
+
+Try a block without installing anything else
+-------------------------------------------
+
+Open a terminal in this folder. Run one of these commands to solve the bar.
+
+    macOS or Linux      ./rattle solve examples/bar.json
+    Windows PowerShell  .\rattle.exe solve examples\bar.json
+
+The reference bar stretches about 0.005 mm under 1,000 N. Expect a peak
+von Mises stress of 10 MPa. Try examples/beam.json for a cantilever.
+The CLI prints the result as JSON. Run the same command with --help in
+place of the study path for export options.
+
+Import STEP and STL
+-------------------
+
+Gmsh is optional and downloaded separately. With Python 3.8 or later,
+run the included installer once for your account.
+
+    macOS or Linux      python3 install-gmsh.py
+    Windows PowerShell  py -3 install-gmsh.py
+
+The installer checks the official Gmsh download before installation.
+Linux may need additional graphics libraries. For setup and troubleshooting,
+see https://github.com/0hEve/rattle-fea/blob/main/docs/install-gmsh.md
+
+Try examples/bar-step.json, examples/bar-stl.json or examples/plate.json
+in place of examples/bar.json. Check the selected faces after changing a
+model or Gmsh version. Verify results before making engineering decisions.
+
+Connect an agent
+----------------
+
+Set the client's local stdio server command to the absolute path of rattle-mcp
+(rattle-mcp.exe on Windows). Pass --root and the absolute path of an existing
+folder containing only studies the client may access as two separate arguments.
+
+Current MCP setup, CLI instructions and examples
+https://github.com/0hEve/rattle-fea/blob/main/docs/mcp.md
+https://github.com/0hEve/rattle-fea/blob/main/docs/cli.md
+https://github.com/0hEve/rattle-fea/tree/main/examples

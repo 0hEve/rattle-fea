@@ -12,11 +12,20 @@ doesn't publish GitHub releases.
 | Windows Server 2025, x64 MSVC | `windows-x64.zip` | `rattle-desktop.exe` |
 | Ubuntu 24.04, x64 GNU | `linux-x64.tar.gz` | `./rattle-desktop` |
 
-Extract the whole archive. The versioned folder also contains the `rattle`
-command and the `rattle-mcp` server (`.exe` on Windows). When configuring an
-MCP client, point its command at the absolute path of the extracted server.
-The desktop uses native eframe with the glow OpenGL renderer. On Linux, run
-it in an X11 or Wayland session with working OpenGL drivers and a desktop
+Extract the whole archive and read `GETTING_STARTED.txt`. The versioned folder
+also contains the `rattle` command and the `rattle-mcp` server (`.exe` on
+Windows), the standalone `install-gmsh.py` script and compact example studies.
+Keep the `examples/` layout intact. The [CLI](cli.md) resolves CAD paths
+relative to the study file. To try the block without Gmsh, run
+`./rattle solve examples/bar.json` in the extracted folder. In PowerShell,
+use `.\rattle.exe solve examples\bar.json`.
+
+In your [MCP client](mcp.md), use the absolute path of the extracted server
+as the command. Pass `--root` and the path to a dedicated study directory
+as separate arguments.
+
+The desktop uses native eframe with the glow OpenGL renderer. On Linux,
+run it in an X11 or Wayland session with working OpenGL drivers and a desktop
 portal for file dialogs. The Linux package uses system libraries, so older
 distributions may need a local build.
 
@@ -33,14 +42,17 @@ native shell and run the commands below from the repository root.
   The Rattle compiler check needs Apple Silicon and macOS 13 or later.
 - **Windows** — Install Visual Studio Build Tools with **Desktop development
   with C++**, the x64 MSVC toolchain and the Windows SDK, including `rc.exe`.
-- **Ubuntu 24.04** — Install the native libraries used by the desktop build.
+- **Ubuntu 24.04** — Install the desktop build tools and the native libraries
+  for the Gmsh tests, including OpenGL and OpenMP for headless meshing.
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   build-essential pkg-config libgl-dev libegl-dev libssl-dev \
   libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libxkbcommon-dev libwayland-dev
+  libxkbcommon-dev libwayland-dev libglu1-mesa libgl1 libgomp1 \
+  libx11-6 libxext6 libxinerama1 libxfixes3 libxcursor1 libxft2 \
+  libxrender1 libfontconfig1 zlib1g
 ```
 
 CI pins Rust 1.100.0. Select it for the current shell with
@@ -57,8 +69,8 @@ cargo build --workspace --release --locked
 For desktop development, use `cargo run -p rattle-desktop`. The unbundled
 release binaries are in `target/release/` with Cargo's default settings.
 
-On Apple Silicon, also run `tools/rattle/test`. When the core entry point is
-present, run `tools/rattle/rattle-mac crates/core/src/main.rt`. The macOS job
+On Apple Silicon, also run `tools/rattle/test` and
+`tools/rattle/rattle-mac crates/core/src/main.rt`. The macOS job
 runs these same checks using the [pinned Rattle MPE compiler](rattle-toolchain.md).
 Rust builds the portable binaries on all three platforms. The separate Rattle
 run checks shared numerical source and supplies no formal proof.
@@ -80,10 +92,9 @@ python -m pip install --only-binary=:all: --require-hashes -r packaging/requirem
 python packaging/package.py
 ```
 
-The [packager](../packaging/package.py) builds
-the release binaries with `--locked` for the native Rust host, so a separate
-release build is optional. It writes one archive to `dist/`. Use
-`--out-dir PATH` to choose another folder.
+The [packager](../packaging/package.py) builds the release binaries with
+`--locked` for the native Rust host, so a separate release build is optional.
+It writes one archive to `dist/`. Use `--out-dir PATH` to choose another folder.
 
 The packager renders the [original mesh icon](../packaging/rattle-fea.svg)
 with hash-pinned resvg-py 0.6.0. It uses `iconutil` for the Mac bundle,
@@ -95,18 +106,41 @@ linker versions can still affect binary contents.
 
 ## Optional Gmsh
 
-For STEP and STL meshing, install the standalone [Gmsh executable](https://gmsh.info/#Download)
-separately. Download the build for your architecture, extract it and add the
-directory containing `gmsh` or `gmsh.exe` to the launching process's `PATH`.
-For a Mac app bundle the executable is inside `Gmsh.app/Contents/MacOS/`.
-Check `gmsh -version` in the same environment that launches Rattle FEA.
-A graphical launcher or MCP client can have a different search path from
-your terminal. Gmsh is external and the archives never include it.
+The portable packages exclude Gmsh. To mesh STEP and STL models, install
+the official Gmsh 5.0.0 runtime for your account with Python 3.8 or later.
+The [installer](install-gmsh.md) checks the SDK download and extracted files
+against pinned SHA-256 digests and leaves your `PATH` unchanged.
+
+| Working directory | macOS or Linux | Windows PowerShell |
+| --- | --- | --- |
+| Extracted download | `python3 install-gmsh.py` | `py -3 install-gmsh.py` |
+| Repository root | `python3 tools/install-gmsh.py` | `py -3 tools/install-gmsh.py` |
+
+If another Gmsh is already on `PATH`, set `RATTLE_GMSH` to the absolute
+executable path printed by the installer to select that installation.
+See the [CAD guide](cad.md) for lookup order and mesh settings.
+
+To reproduce the CI checks after installation, run the following from the
+repository root in the packaging environment.
+
+```sh
+python -I tools/test_install_gmsh.py
+cargo test --locked -p rattle-core --test cad -- --ignored
+cargo test --locked -p rattle-cli --test cli cad_bars -- --ignored
+python packaging/package.py --check-cad
+```
 
 ## What a successful job verifies
 
-Check the job for each target separately. A green job covers the tests
-present in that revision, a native release build and archive checks. A stub
-can build and run zero tests. Verify desktop launch, rendering, CLI and MCP
-behavior, CAD import and [engineering results](verification-plan.md) separately
-on the intended system.
+Each native runner tests the locked workspace, installs Gmsh, exercises STEP
+and STL import and checks the end faces and solutions of both CAD bars.
+The packager runs the extracted desktop executable with `--help` and solves
+`examples/bar.json` with the extracted CLI. CI adds `--check-cad` to solve
+the packaged STEP and STL bars too. Each bar must meet its residual target
+and reproduce 0.005 mm extension, 10 MPa peak von Mises stress and a
+−1,000 N X reaction within the [axial test tolerances](../crates/cli/tests/cli.rs).
+
+Check each platform's job separately. A successful desktop process exit
+doesn't establish that a window rendered. Check interactive graphics, MCP
+integration and [engineering results](verification-plan.md) separately on the
+intended system.
