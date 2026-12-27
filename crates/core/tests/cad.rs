@@ -414,3 +414,6 @@ fn rejects_intersecting_stl_despite_paired_edges() {
         "STL self-intersection at triangles",
     );
 }
+
+#[path = "cad/stl_planes.rs"]
+mod stl_planes;
