@@ -59,21 +59,7 @@ fn include(min: &mut V3, max: &mut V3, point: V3) {
     }
 }
 
-/// Compensated summation keeps small contributions on strongly graded meshes.
-#[derive(Clone, Copy, Default)]
-struct Sum {
-    value: f64,
-    correction: f64,
-}
-
-impl Sum {
-    fn add(&mut self, x: f64) {
-        let y = x - self.correction;
-        let next = self.value + y;
-        self.correction = (next - self.value) - y;
-        self.value = next;
-    }
-}
+use crate::Sum;
 
 /// Complete descriptors for pre-grouped facets using corresponding face identifiers.
 /// The fourth vertex of each owner lies inside the solid, so it also resolves

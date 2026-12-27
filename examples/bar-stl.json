@@ -1,0 +1,14 @@
+{
+  "geometry": {"kind": "stl", "path": "cad/bar.stl", "scale_to_mm": 1},
+  "mesh": {"size_mm": 2.5},
+  "material": {
+    "name": "Axial reference material",
+    "young_mpa": 200000,
+    "poisson": 0,
+    "density_kg_m3": 7850,
+    "yield_mpa": null
+  },
+  "constraints": [{"face": "stl:2", "lock": [true, true, true]}],
+  "loads": [{"kind": "force", "face": "stl:3", "total_n": [1000, 0, 0]}],
+  "solver": {"relative_tolerance": 1e-10, "max_iterations": 5000}
+}
