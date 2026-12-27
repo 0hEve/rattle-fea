@@ -221,6 +221,8 @@ pub struct Summary {
     pub max_displacement_node: usize,
     pub max_von_mises_mpa: f64,
     pub max_von_mises_element: usize,
+    /// Vertices of the peak element with at least one restrained axis (0–4).
+    pub max_von_mises_restrained_vertices: usize,
     /// Peak raw von Mises stress divided by the optional reference yield strength.
     pub yield_ratio: Option<f64>,
     pub applied_n: V3,

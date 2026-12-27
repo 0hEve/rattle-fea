@@ -22,6 +22,17 @@ For the `axial_bar` preset, expect principal stresses near [10, 0, 0] MPa and
 XX strain near 0.00005 mm/mm. Replacing the tensile load with 10 MPa of
 inward pressure on `x+` gives [0, 0, −10] MPa and −0.00005 mm/mm.
 
+## Restraints at the peak
+
+The CLI and MCP report `summary.max_von_mises_restrained_vertices` for the
+raw peak element. Each of its four vertices counts once if the solved study
+locks any axis there, even if the reaction is zero. In the desktop, hover
+over **Peak von Mises** for the count.
+
+A nonzero count alone does not establish a singularity. Even a uniformly
+stressed bar can have a peak at its support. Refine the mesh and compare
+the peak value and location. A count of zero does not establish convergence.
+
 ## Forces and moments
 
 `applied_n` includes loads on supports. `reaction_n` sums support reactions.

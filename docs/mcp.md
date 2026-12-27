@@ -80,8 +80,10 @@ If `state` is `running`, call `job` with `{"request_key":"bar-1","wait_ms":500}`
 until it finishes. On success, `summary` includes the backend, solve time,
 iterations, relative residual and tolerance, [force and moment balances](inspection.md),
 yield ratio, strain energy, displacement and von Mises peaks, their IDs and
-undeformed locations, and the signed vector or tensor there. Use `probe` for
-a face check or `results` for individual records.
+undeformed locations, and the signed vector or tensor there.
+`summary.max_von_mises_restrained_vertices` counts the [restrained vertices
+of the peak element](inspection.md#restraints-at-the-peak) (0–4) for that job.
+Use `probe` for a face check or `results` for individual records.
 
 | Tool | Purpose |
 | --- | --- |

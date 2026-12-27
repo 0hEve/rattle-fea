@@ -95,6 +95,8 @@ locations, applied and reaction resultants, imbalance and strain energy.
 `summary.max_displacement_vector_mm` gives the signed displacement at the
 peak node. `summary.stress_at_max_von_mises_mpa` gives all six stress
 components at the element with the largest equivalent stress.
+`summary.max_von_mises_restrained_vertices` counts its [vertices with at
+least one locked axis](inspection.md#restraints-at-the-peak) (0–4).
 Each warning list includes up to four entries of up to 192 UTF-8 bytes.
 A sibling `warnings_truncated` flag marks shortened lists or entries.
 
