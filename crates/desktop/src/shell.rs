@@ -182,11 +182,15 @@ impl Desktop {
         if self.face_ids_changed() {
             settings.face_sizes.clear();
         }
-        let next = OnMesh::Remesh(self.geometry.clone(), settings);
         if !matches!(self.geometry, Geometry::Block { .. }) && self.doc.has_face_assignments() {
-            self.dialog = Some(Dialog::Remesh(next));
+            self.dialog = Some(Dialog::Remesh {
+                keep: self.doc.refinement(&self.geometry, &settings),
+                clear: OnMesh::Remesh(self.geometry.clone(), settings),
+            });
         } else {
-            let result = self.doc.start_mesh(next);
+            let result = self
+                .doc
+                .start_mesh(OnMesh::Remesh(self.geometry.clone(), settings));
             self.report(result);
         }
     }

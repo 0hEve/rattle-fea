@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, mpsc, Arc, Mutex};
 use std::time::Instant;
 
+mod source;
+pub(super) use source::CadSource;
+
 #[derive(Clone, Copy)]
 pub enum Export {
     Nodes,
@@ -31,7 +34,7 @@ impl Export {
 }
 
 pub enum Work {
-    Mesh(Geometry, MeshSettings),
+    Mesh(Geometry, MeshSettings, Option<Arc<CadSource>>),
     Solve(Arc<Mesh>, Box<Study>),
     Export(Arc<Mesh>, Arc<Solution>, Export, PathBuf),
 }
@@ -39,6 +42,7 @@ pub enum Work {
 pub struct Meshed {
     pub mesh: Arc<Mesh>,
     pub stats: MeshStats,
+    pub source: Option<Arc<CadSource>>,
 }
 
 pub enum Output {
@@ -157,13 +161,30 @@ impl Drop for Job {
 impl Work {
     fn run(self, cancel: &Cancel, progress: &rattle_core::Progress<'_>) -> Result<Output> {
         match self {
-            Work::Mesh(geometry, settings) => {
-                let mesh = rattle_core::build_mesh(&geometry, &settings)?;
+            Work::Mesh(geometry, settings, previous) => {
+                let check_source = || -> Result<()> {
+                    if let Some(source) = &previous {
+                        source.check(&geometry).context(
+                            "Cannot confirm the original CAD file. Reopen it or clear assignments and inspect the new faces.",
+                        )?;
+                    }
+                    Ok(())
+                };
+                check_source()?;
+                let source = match &previous {
+                    Some(source) => Some(source.clone()),
+                    None => CadSource::capture(&geometry)?.map(Arc::new),
+                };
+                let staged = source.as_ref().map(|s| s.geometry());
+                let mesh =
+                    rattle_core::build_mesh(staged.as_ref().unwrap_or(&geometry), &settings)?;
                 anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Meshing cancelled");
                 let stats = rattle_core::mesh_stats(&mesh)?;
+                check_source()?;
                 Ok(Output::Mesh(Meshed {
                     mesh: Arc::new(mesh),
                     stats,
+                    source,
                 }))
             }
             Work::Solve(mesh, study) => {

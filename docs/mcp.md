@@ -217,6 +217,41 @@ commit. The default is to commit.
   both arrays with `[]` and query `faces` again. Recheck IDs whenever the
   source, feature angle or mesher version changes.
 
+### Refine a checked CAD study
+
+On the same open study, use `study_inspect` to get the current revision and
+the **complete** constraint and load arrays. Page the sections if needed.
+Verify the selections with `faces`, then send both arrays again in
+`study_edit`, including any gravity load. The server checks previously
+selected faces against the refined mesh. Use `expect_faces` to verify the
+landmarks you care about on that mesh as well.
+
+For the [thrust bracket](../examples/bracket), after confirming the two
+seats and front ring, preview the next mesh with the following arguments.
+Replace the study ID and revision with the current values.
+
+```json
+{
+  "study_id":"STUDY","expected_revision":1,"dry_run":true,
+  "mesh":{"size_mm":1.5,"min_size_mm":0.75,"curvature_samples":48},
+  "constraints":[
+    {"face":"step:16","lock":[true,true,true]},
+    {"face":"step:21","lock":[true,true,true]}
+  ],
+  "loads":[{"kind":"force","face":"step:36","total_n":[0,1000,0]}],
+  "expect_faces":[
+    {"id":"step:16","center_mm":[-46,0,10],"tolerance_mm":0.01,"normal":[0,0,1],"expect_count":1},
+    {"id":"step:21","center_mm":[46,0,10],"tolerance_mm":0.01,"normal":[0,0,1],"expect_count":1},
+    {"id":"step:36","plane":{"axis":"y","at_mm":-15},"normal":[0,-1,0],"expect_count":1}
+  ]
+}
+```
+
+Check the mesh, warnings and applied force of `[0,1000,0]` N. Commit with
+`dry_run:false` and the same expected revision. Recheck the faces on the
+returned revision before solving with a new request key. If a selection
+fails, inspect and reselect it before proceeding.
+
 ## Jobs and retries
 
 `solve` requires the current revision, for example
