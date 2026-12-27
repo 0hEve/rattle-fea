@@ -17,6 +17,7 @@ CLI = ROOT / "target/release" / ("rattle.exe" if os.name == "nt" else "rattle")
 CASES = {
     "bar": "bar.json",
     "block": "axial-1m.json",
+    "cantilever": "cantilever-1m.json",
     "plate": "plate.json",
     "bracket": "bracket/bracket.json",
     "plate-fine": "plate-fine.json",
@@ -49,7 +50,7 @@ def measure(cli, case):
         for field, value in (("max_displacement_mm", 0.005), ("max_von_mises_mpa", 10.0)):
             if not math.isclose(summary[field], value, rel_tol=1e-5):
                 raise ValueError(f"{case} disagrees with the analytical {field}")
-    return {
+    sample = {
         "wall_s": elapsed,
         "mesh_s": mesh["mesh_seconds"],
         "solve_s": data["solve_wall_seconds"],
@@ -64,6 +65,26 @@ def measure(cli, case):
         "reaction_n": summary["reaction_n"],
         "warnings": list(dict.fromkeys(mesh["warnings"] + summary["warnings"])),
     }
+    if case == "cantilever":
+        if (mesh["nodes"], mesh["elements"]) != (1_000_000, 5_694_624):
+            raise ValueError("Unexpected cantilever mesh")
+        # With one uniform end load, 2U = Fz times the area-mean tip displacement.
+        mean_uz = 2 * summary["strain_energy_n_mm"] / load[2]
+        length, width, height = study["geometry"]["size_mm"]
+        inertia = width * height**3 / 12
+        estimate = load[2] * length**3 / (3 * study["material"]["young_mpa"] * inertia)
+        discrepancy = abs(mean_uz - estimate) / abs(estimate)
+        if not discrepancy <= 0.02:
+            raise ValueError(
+                f"Mean tip Z displacement {mean_uz} mm is outside 2% of the "
+                f"Euler–Bernoulli estimate {estimate} mm"
+            )
+        sample.update(
+            tip_mean_uz_mm=mean_uz,
+            euler_bernoulli_uz_mm=estimate,
+            relative_discrepancy=discrepancy,
+        )
+    return sample
 
 
 def main():
