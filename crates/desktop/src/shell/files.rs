@@ -16,7 +16,10 @@ pub(super) enum FileAction {
 
 pub(super) enum Dialog {
     Unsaved(FileAction),
-    Remesh(OnMesh),
+    Remesh {
+        clear: OnMesh,
+        keep: Option<model::Refinement>,
+    },
     Block(V3, f64),
     Import {
         path: PathBuf,
@@ -218,6 +221,7 @@ impl Desktop {
         let mut accept = false;
         let mut save = false;
         let mut cancel = false;
+        let mut refinement = None;
         let response = Modal::new("file dialog".into())
             .frame(Frame::popup(&ctx.style()).inner_margin(16))
             .backdrop_color(Color32::from_black_alpha(54))
@@ -234,9 +238,16 @@ impl Desktop {
                         }
                         "Discard"
                     }
-                    Dialog::Remesh(_) => {
-                        ui.heading("Rebuild imported faces?");
-                        ui.label("A new mesh can reuse a face ID for a different surface. A successful remesh will remove all face supports, forces and pressures. Gravity stays in place.");
+                    Dialog::Remesh { keep, .. } => {
+                        if keep.is_some() {
+                            ui.set_width(486.0);
+                            ui.heading("Keep face assignments?");
+                            ui.label("Keep supports, forces and pressures only if the CAD file is unchanged and every selected face still matches. If a check fails, the current study stays intact.");
+                            ui.weak("Clearing removes supports and surface loads. Gravity stays in either case.");
+                        } else {
+                            ui.heading("Rebuild imported faces?");
+                            ui.label("A new mesh can reuse a face ID for a different surface. A successful remesh will remove all face supports, forces and pressures. Gravity stays in place.");
+                        }
                         "Clear assignments and mesh"
                     }
                     Dialog::Block(dimensions, size) => {
@@ -278,7 +289,12 @@ impl Desktop {
                 ui.horizontal(|ui| {
                     cancel = ui.button("Cancel").clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if matches!(dialog, Dialog::Unsaved(_)) {
+                        if let Dialog::Remesh { keep: keep @ Some(_), .. } = &mut dialog {
+                            if primary(ui, "Keep assignments and mesh").clicked() {
+                                refinement = keep.take();
+                            }
+                            accept = ui.button(RichText::new(label).color(RED)).clicked();
+                        } else if matches!(dialog, Dialog::Unsaved(_)) {
                             if !self.has_draft() {
                                 save = primary(ui, "Save").clicked();
                             }
@@ -290,6 +306,11 @@ impl Desktop {
                 });
             });
         if cancel || response.should_close() {
+            return;
+        }
+        if let Some(checked) = refinement {
+            let result = self.doc.start_mesh(OnMesh::Refine(checked));
+            self.report(result);
             return;
         }
         if !accept && !save {
@@ -306,7 +327,7 @@ impl Desktop {
                 }
                 self.perform(ctx, action)
             }
-            Dialog::Remesh(next) => self.doc.start_mesh(next),
+            Dialog::Remesh { clear, .. } => self.doc.start_mesh(clear),
             Dialog::Block(size_mm, size) => {
                 self.blank(Geometry::Block { size_mm }, "Block".into(), size)
             }

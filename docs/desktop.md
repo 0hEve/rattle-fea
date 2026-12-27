@@ -71,6 +71,28 @@ file changes externally, recheck face IDs before reusing a saved study.
 You can remove a stale size from the list even when the mesh fails to load.
 Remesh before choosing a replacement face.
 
+### Keep supports and loads during refinement
+
+On a loaded STEP or STL study, change only **Target size**, **Minimum**,
+**Curvature samples** or local face sizing. Choose **Apply and mesh**, then
+**Keep assignments and mesh**. For the [thrust bracket](../examples/bracket),
+try 1.5 mm target spacing, a 0.75 mm minimum and 48 curvature samples. Check
+both fixed seats and the 1,000 N thrust on the front ring, then solve again.
+Successful remeshing clears the old results.
+
+The desktop keeps a private temporary copy of the imported CAD file for
+the current mesh. It compares the source bytes before and after refining
+that copy. The face IDs must remain stable. [Face checks](cad.md#saved-face-checks)
+cover the saved measurements and the selections on screen, including unsaved
+assignments and local sizes. A failed check or cancellation leaves the current
+mesh, assignments and results in place.
+
+If the current mesh is missing, a face check already fails, or you change
+other settings such as the STL scale or feature angle, use **Cancel** or
+**Clear assignments and mesh**. Clearing removes supports, forces and
+pressures after the new mesh succeeds. Gravity stays in place. Inspect the
+new faces before reassigning loads or supports.
+
 ## Inspect the solution
 
 Drag to orbit. Shift-drag or use the middle or secondary button to pan.
@@ -130,8 +152,8 @@ Solve and save are blocked while a selected face still fails its check.
 Editing a material, solver setting, support or load invalidates the solution.
 After a successful remesh, picks and results are cleared. Block face names
 remain stable. For imported geometry, a reused tag may describe a different
-surface. The app asks before removing face assignments on remesh and keeps
-body gravity. Failed or cancelled remeshing leaves the previous mesh intact.
+surface. Use [checked refinement](#keep-supports-and-loads-during-refinement)
+when keeping the same setup.
 
 **Cancel** signals the solver and prevents pending results from being
 installed. A mesher call already in progress can finish before cancellation
@@ -149,9 +171,11 @@ displacements, reactions, full stress tensors, von Mises stress and IDs.
 ```sh
 cargo test --locked -p rattle-desktop
 cargo test --locked -p rattle-desktop import_solve_and_confirm_cad_remesh -- --ignored
+cargo test --locked -p rattle-desktop refine_loaded_bracket -- --ignored
 ```
 
-The second command requires Gmsh. It opens STEP and binary STL bars, checks
-the explicit STL scale choice, solves the axial load case and checks the
-remesh confirmation. Tests drive egui with synthetic input. Run the native
-app to inspect GPU rendering and platform file dialogs.
+The last two commands require Gmsh. The bar test checks STL units, the axial
+solution and the remesh confirmation. The bracket test checks cancellation
+and a changed CAD file, then refines and solves again with both fixed seats
+and the original thrust. Tests drive egui with synthetic input. Run the
+native app to inspect GPU rendering and platform file dialogs.

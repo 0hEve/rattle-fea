@@ -38,7 +38,7 @@ fn pick_and_edit_a_face_without_leaving_mesh_or_committing_the_draft() {
     assert!(!ui.app.doc.dirty);
     assert!(ui.app.doc.study.mesh.face_sizes.is_empty());
     ui.click("Apply and mesh");
-    assert!(matches!(ui.app.dialog, Some(Dialog::Remesh(_))));
+    assert!(matches!(ui.app.dialog, Some(Dialog::Remesh { .. })));
     ui.click("Cancel");
     assert!(ui.app.doc.has_face_assignments());
     ui.click("Remove sizing");
@@ -68,7 +68,11 @@ fn a_stale_size_can_be_removed_even_when_the_mesh_failed_to_load() {
     assert_eq!(ui.app.doc.study.mesh.face_sizes.len(), 1);
     assert!(ui.app.has_draft());
     ui.click("Apply and mesh");
-    let Some(Dialog::Remesh(OnMesh::Remesh(_, pending))) = &ui.app.dialog else {
+    let Some(Dialog::Remesh {
+        clear: OnMesh::Remesh(_, pending),
+        keep: None,
+    }) = &ui.app.dialog
+    else {
         panic!("missing confirmation");
     };
     assert!(pending.face_sizes.is_empty());
@@ -104,7 +108,11 @@ fn geometry_and_stl_classification_clear_only_the_candidate_sizes() {
             ui.app.settings.feature_angle_deg += 1.0;
         }
         ui.click("Apply and mesh");
-        let Some(Dialog::Remesh(OnMesh::Remesh(_, pending))) = &ui.app.dialog else {
+        let Some(Dialog::Remesh {
+            clear: OnMesh::Remesh(_, pending),
+            keep: None,
+        }) = &ui.app.dialog
+        else {
             panic!("missing confirmation");
         };
         assert!(pending.face_sizes.is_empty());
