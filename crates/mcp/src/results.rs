@@ -91,7 +91,7 @@ fn strain(job: &Job, stress: core::Tensor) -> core::Tensor {
     core::elastic_strain(stress, m.young_mpa, m.poisson)
 }
 
-fn magnitude([x, y, z]: V3) -> f64 {
+pub fn magnitude([x, y, z]: V3) -> f64 {
     x.hypot(y).hypot(z)
 }
 

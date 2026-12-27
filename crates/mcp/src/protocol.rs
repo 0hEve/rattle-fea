@@ -11,6 +11,7 @@ use std::{
     thread,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 
 use crate::{schema, studies::Server, Failure};
@@ -20,9 +21,15 @@ const LEGACY: [&str; 2] = ["2025-11-25", "2025-06-18"];
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const INFO: &str = "io.modelcontextprotocol/clientInfo";
-const INSTRUCTIONS: &str = "Use study_open to mesh a preset or a workspace file. Set solve:true for a quick run. Inspect faces before editing by ID. Pass expected_revision on edits and solves. Poll job until succeeded, then reuse job_id in results, probe or write. Save study_json before disconnecting. Units: mm, N, MPa. Positive pressure acts inward.";
+const INSTRUCTIONS: &str = "Use study_open to mesh a preset or a workspace file. Set solve:true for a quick run. Inspect faces before editing by ID. Pass expected_revision on edits and solves. Poll job until succeeded, then reuse job_id in results, probe or write. Use view for an optional PNG of a study face or job field. Save study_json before disconnecting. Units: mm, N, MPa. Positive pressure acts inward.";
 pub const MAX_INPUT: usize = 1024 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
+const MAX_PNG: usize = 512 * 1024;
+
+pub enum Output {
+    Data(Value),
+    Image { data: Value, png: Vec<u8> },
+}
 
 #[derive(Default)]
 pub struct Call {
@@ -257,10 +264,17 @@ fn dispatch(server: &mut Server, legacy: &mut bool, req: Value, call: &mut Call)
     Ok(result)
 }
 
-fn tool_result(result: crate::Result<Value>) -> Value {
-    let (mut data, mut failed) = match result {
-        Ok(value) => (value, false),
-        Err(Failure(error)) => (json!({"error":error}), true),
+fn tool_result(result: crate::Result<Output>) -> Value {
+    let (mut data, png, mut failed) = match result {
+        Ok(Output::Data(data)) => (data, None, false),
+        Ok(Output::Image { data, png }) if png.len() <= MAX_PNG => (data, Some(png), false),
+        Ok(Output::Image { .. }) => (
+            json!({"error":{"code":"response_limit",
+            "message":"PNG exceeds 512 KiB","hint":"Try another direction or a coarser mesh."}}),
+            None,
+            true,
+        ),
+        Err(Failure(error)) => (json!({"error":error}), None, true),
     };
     let mut text = data.to_string();
     if text.len() > MAX_TOOL_OUTPUT {
@@ -269,5 +283,31 @@ fn tool_result(result: crate::Result<Value>) -> Value {
             "hint":"Use a smaller page limit or write an export."}});
         text = data.to_string();
     }
-    json!({"content":[{"type":"text","text":text}],"structuredContent":data,"isError":failed})
+    let mut content = vec![json!({"type":"text","text":text})];
+    if let Some(png) = png.filter(|_| !failed) {
+        content.push(json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(png)}));
+    }
+    json!({"content":content,"structuredContent":data,"isError":failed})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_size_limit_drops_the_image_and_reports_only_a_compact_error() {
+        for (text_len, png_len) in [(MAX_TOOL_OUTPUT, 10), (10, MAX_PNG + 1)] {
+            let result = tool_result(Ok(Output::Image {
+                data: json!({"value":"x".repeat(text_len)}),
+                png: vec![0; png_len],
+            }));
+            assert_eq!(result["isError"], true);
+            assert_eq!(
+                result["structuredContent"]["error"]["code"],
+                "response_limit"
+            );
+            assert_eq!(result["content"].as_array().unwrap().len(), 1);
+            assert!(result.to_string().len() < 1024);
+        }
+    }
 }
