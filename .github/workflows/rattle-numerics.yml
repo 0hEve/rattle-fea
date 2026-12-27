@@ -12,6 +12,9 @@ on:
       - crates/core/src/kernel.rt
       - crates/core/src/pcg.rt
       - crates/core/src/serial.rt
+      - crates/core/src/serial_edges.rt
+      - crates/core/src/sparse/blocks.rt
+      - crates/core/src/sparse/transfer.rt
 
 permissions:
   contents: read

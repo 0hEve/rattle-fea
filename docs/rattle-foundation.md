@@ -17,8 +17,9 @@ temporary setup. It makes no global installation or PATH changes. For an
 offline build, pass `--archive PATH` with the original archive. The same
 checksum check applies.
 
-The script compiles [main.rt](../crates/core/src/main.rt) with its sibling
-`kernel.rt`, `pcg.rt` and `serial.rt` modules. It calls `rattle` or
+The script compiles [main.rt](../crates/core/src/main.rt) with `kernel.rt`,
+`pcg.rt`, `serial.rt`, `serial_edges.rt` and the shared Rattle kernels in
+`sparse/blocks.rt` and `sparse/transfer.rt`. It calls `rattle` or
 `rattle.exe` directly with `build --unproved -O3`, an explicit
 `--target x86_64-linux` or `--target x86_64-windows` and the release's
 precompiled standard library. No Cargo or Rust compiler is required.
@@ -33,7 +34,11 @@ The script checks the compiled executable with the following cases.
    `--stdin` with the mixed loads from the [Mac test](../crates/core/tests/numerics.rs).
    The script checks the relative residual against 1e-12, all four nodes'
    displacements and reactions, all six stress components and von Mises stress.
-3. An out-of-range index, a duplicate tetrahedron, an edge-only connection,
+3. Columns of 100 and 1,028 nodes exercise the edge factor and the coarse
+   correction. Check all fields against a 1 MPa axial solution with Poisson
+   contraction and an extra 7 N applied at a support. Both must reject a
+   16-step budget and a missing restraint without writing a solution.
+4. An out-of-range index, a duplicate tetrahedron, an edge-only connection,
    two owners on the same side of a face and three owners of a face must each
    produce exit code 1, a diagnostic and no solution output. See the
    [standalone mesh requirements and limitations](cli.md#check-the-standalone-rattle-solver).
