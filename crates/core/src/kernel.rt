@@ -1,0 +1,24 @@
+// Functions must compile with both Rattle and Rust. Tensors xx yy zz xy yz zx, engineering shear for strains.
+pub fn lame(_young: f64, _poisson: f64) -> (f64, f64) {
+    todo!()
+}
+/// Returns (signed volume, gradients of the four shape functions).
+pub fn gradients(_p: [[f64; 3]; 4]) -> (f64, [[f64; 3]; 4]) {
+    todo!()
+}
+pub fn strain(_g: [[f64; 3]; 4], _u: [[f64; 3]; 4]) -> [f64; 6] {
+    todo!()
+}
+pub fn stress(_e: [f64; 6], _lambda: f64, _mu: f64) -> [f64; 6] {
+    todo!()
+}
+pub fn von_mises(_s: [f64; 6]) -> f64 {
+    todo!()
+}
+/// 3 by 3 stiffness sub-block, row node i and column node j.
+pub fn block(_gi: [f64; 3], _gj: [f64; 3], _volume: f64, _lambda: f64, _mu: f64) -> [[f64; 3]; 3] {
+    todo!()
+}
+pub fn internal_forces(_g: [[f64; 3]; 4], _s: [f64; 6], _volume: f64) -> [[f64; 3]; 4] {
+    todo!()
+}
