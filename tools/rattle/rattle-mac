@@ -1,0 +1,87 @@
+#!/bin/bash
+# Native, unproved single-crate build, following punnerud/homebrew-rattle's
+# Formula/rattle-macos.rb at f5bf69fe45f0d1a4f159bf7c357ea35df8c55e20.
+set -euo pipefail
+umask 077
+
+fail() { echo "rattle-mac: $*" >&2; exit 1; }
+usage="usage: $0 --setup | MAIN.rt [-o EXECUTABLE]"
+case "${1:-}" in
+    -h|--help) echo "$usage"; exit 0 ;;
+    --setup) [[ $# == 1 ]] || fail "$usage" ;;
+    *.rt)
+        [[ -f "$1" ]] || fail "missing source: $1"
+        [[ $# == 1 || ( $# == 3 && $2 == -o && -n "$3" ) ]] || fail "$usage"
+        if [[ $# == 3 && ( -e "$3" || -L "$3" ) ]]; then
+            [[ -f "$3" && ! -L "$3" && ! "$1" -ef "$3" && ( -x "$3" || ! -s "$3" ) ]] ||
+                fail "refusing to overwrite $3"
+        fi
+        ;;
+    *) fail "$usage" ;;
+esac
+[[ $(uname -sm) == 'Darwin arm64' ]] || fail "requires an Apple Silicon Mac running natively"
+os_version=$(sw_vers -productVersion)
+(( ${os_version%%.*} >= 13 )) || fail "requires macOS 13 or later"
+
+tag=rattle-native-aarch64-macos-2026-12-23c
+base=https://github.com/punnerud/rattle-mpe/releases/download/$tag
+[[ ${HOME:-} == /* && $HOME != / ]] || fail "expected an absolute home directory"
+cache="$HOME/Library/Caches/rattle-fea/toolchains/$tag"
+mkdir -p "$cache"
+[[ ! -L "$cache" && -O "$cache" ]] || fail "expected a private cache owned by this user: $cache"
+chmod 700 "$cache"
+work=$(mktemp -d "$cache/.build.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# Check cached bytes on every invocation. Only publish a complete, verified
+# download so concurrent compiles never see partial files.
+asset() {
+    local name=$1 digest=$2 path="$cache/$3" actual
+    [[ ! -L "$path" ]] || fail "unexpected symlink: $path"
+    if [[ ! -e "$path" ]]; then
+        echo "Fetching $name ($tag)" >&2
+        curl -q --fail --silent --show-error --location --proto '=https' \
+            --connect-timeout 20 --max-time 300 --retry 3 "$base/$name" -o "$work/$name"
+        path="$work/$name"
+    fi
+    [[ -f "$path" ]] || fail "expected a regular file: $path"
+    actual=$(shasum -a 256 < "$path")
+    [[ ${actual%% *} == "$digest" ]] || fail "SHA-256 mismatch for $path"
+    if [[ $path == "$work/$name" ]]; then
+        [[ $3 != rattle ]] || chmod 700 "$path"
+        mv -f "$path" "$cache/$3"
+    fi
+}
+
+asset rattle-aarch64-macos 677212a97f3b88f313e2a7e5ba79e8b1e96b82fb20c859692965f210bb2c26e1 rattle
+lib=rattle-lib-aarch64-macos
+asset "$lib.tar.gz" 84721a5802283efb1fc4666af362c99c7240a26e4b780bfddb264f33b14b70ec "$lib.tar.gz"
+compiler="$cache/rattle"
+[[ $# != 3 || ! "$3" -ef "$compiler" ]] || fail "refusing to overwrite the compiler"
+codesign --verify --strict "$compiler"
+if [[ $1 == --setup ]]; then
+    "$compiler" --help >/dev/null
+    echo "Rattle MPE $tag ready in $cache"
+    exit 0
+fi
+
+# Extract from the pinned archive, never from a previous build's loose objects.
+tar -xzf "$cache/$lib.tar.gz" -C "$work"
+bundle="$work/$lib"
+flags=(--library-crates 'core,os,access,heap,global,alloc,std' --target aarch64-macos --crate-name app)
+interfaces=()
+objects=()
+for crate in core os access global alloc heap std; do
+    dir=("$bundle/crates/$crate"/*)
+    interfaces+=(--interface "${dir[0]}/$crate.interface" --codegen-interface "${dir[0]}/$crate.codegen-interface")
+    objects+=("${dir[0]}/$crate.object")
+done
+"$compiler" object "${flags[@]}" --baseline --output "$work/app.object" "${interfaces[@]}" "$1"
+"$compiler" link "${flags[@]}" --unproved --executable --output "$work/app" \
+    --native-object "$bundle"/mac-*/shim.o --native-object "$bundle"/mac-*/threads.o \
+    "${objects[@]}" "$work/app.object"
+if [[ $# == 3 ]]; then
+    mv -f -- "$work/app" "$3"
+else
+    "$work/app"
+fi
