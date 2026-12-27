@@ -31,10 +31,11 @@ void main() {
     // Encode crease / silhouette by slope. Testing the sign of a value
     // interpolated down to zero would cause stray lines on dense meshes.
     bool silhouette = warp == 0.0 && (rotation * neighbor.xyz).z <= 0.0;
-    bool boundary = neighbor.w > 0.0 || (neighbor.w < 0.0 && v_highlight != 0 && !outline);
+    bool highlight = v_highlight != 0 && !outline;
+    bool boundary = neighbor.w > 0.0 || (neighbor.w < 0.0 && highlight);
     v_bary = vec3(0.0);
     v_bary[gl_VertexID % 3] = 1.0;
-    // normal.w flags a crease endpoint. A triangle at a junction may
-    // touch that endpoint without sharing the edge itself.
-    v_edge = v_bary * ((silhouette ? 2.0 : float(boundary)) + 4.0 * normal.w);
+    // A triangle can touch a join without sharing the edge itself.
+    bool endpoint = normal.w > 0.0 || (normal.w < 0.0 && highlight);
+    v_edge = v_bary * ((silhouette ? 2.0 : float(boundary)) + 4.0 * float(endpoint));
 }

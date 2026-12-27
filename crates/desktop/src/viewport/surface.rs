@@ -11,8 +11,9 @@ use super::Pick;
 pub(super) struct Vertex {
     pub(super) position: [f32; 3],
     pub(super) motion: [f32; 3],
+    // w uses the same convention as neighbor.w for joins at this corner.
     pub(super) normal: [i8; 4],
-    // Neighbor normal across the opposite edge. w distinguishes physical
+    // Neighbor normal across the opposite edge. w distinguishes drawn
     // creases (+1) from smooth face boundaries (-1) and interior edges (0).
     pub(super) neighbor: [i8; 4],
     pub(super) face: u32,
@@ -21,6 +22,32 @@ pub(super) struct Vertex {
 fn pack(n: DVec3, kind: i8) -> [i8; 4] {
     let [x, y, z] = (n * 127.0).round().to_array();
     [x as i8, y as i8, z as i8, kind]
+}
+
+const CREASE_COS: f64 = 0.75;
+
+// A diagonal across a coarsely meshed fillet can give just two triangles
+// a large dihedral. Check the surrounding surface before drawing a crease.
+fn supported_crease([a, b]: [DVec3; 2], ends: [DVec3; 2], opposite: [DVec3; 2]) -> bool {
+    // Keep straight ridges (e.g. corrugations). Allow about three degrees
+    // of variation in how the endpoint normals tilt along the shared edge.
+    let [Some(u), Some(v)] = ends.map(DVec3::try_normalize) else {
+        return true;
+    };
+    let axis = a.cross(b).normalize_or_zero();
+    if (u - v).dot(axis).abs() < 0.05 {
+        return true;
+    }
+
+    // The change between opposite corners must point within the crease
+    // angle of the local turn and match at least 75% of it in that direction.
+    let [Some(left), Some(right)] = opposite.map(DVec3::try_normalize) else {
+        return true;
+    };
+    let local = a - b;
+    let nearby = left - right;
+    let length = local.length();
+    local.dot(nearby) >= CREASE_COS * length * length.max(nearby.length())
 }
 
 pub(super) struct Node {
@@ -107,6 +134,7 @@ impl Surface {
         // Only nodes on a physical crease need a separate normal per face.
         let mut smooth = vec![DVec3::ZERO; self.nodes.len()];
         let mut crease = vec![false; self.nodes.len()];
+        let mut joins = vec![0; self.nodes.len()];
         let normals: Vec<_> = self
             .triangles
             .iter()
@@ -132,15 +160,40 @@ impl Surface {
                 let edge = (a.min(b), a.max(b));
                 let neighbor = if let Some(other) = edges.remove(&edge) {
                     let j: usize = other / 3;
-                    let kind = if normals[i].dot(normals[j]) < 0.75 {
+                    let border = mesh.facets[j].face != face;
+                    let cosine = normals[i].dot(normals[j]);
+                    let kind = if cosine < CREASE_COS {
                         crease[a as usize] = true;
                         crease[b as usize] = true;
-                        127
-                    } else if mesh.facets[j].face != face {
+                        // Keep patch creases, near-right angles and folds.
+                        // Only the stroke and its joins change, never shading.
+                        if border
+                            || cosine <= 0.25
+                            || supported_crease(
+                                [normals[i], normals[j]],
+                                [a, b].map(|n| smooth[n as usize]),
+                                [tri[k], self.triangles[j][other % 3]].map(|n| smooth[n as usize]),
+                            )
+                        {
+                            127
+                        } else {
+                            0
+                        }
+                    } else if border {
                         -127
                     } else {
                         0
                     };
+                    // A visible crease takes priority over a join that
+                    // only belongs to a highlighted patch boundary.
+                    if kind != 0 {
+                        for end in [a, b] {
+                            let join = &mut joins[end as usize];
+                            if *join <= 0 {
+                                *join = kind;
+                            }
+                        }
+                    }
                     vertices[other].neighbor = pack(normals[i], kind);
                     pack(normals[j], kind)
                 } else {
@@ -174,12 +227,12 @@ impl Surface {
                     smooth[n as usize]
                 }
                 .normalize_or_zero();
-                let normal = if normal.dot(normals[i]) < 0.75 {
+                let normal = if normal.dot(normals[i]) < CREASE_COS {
                     normals[i]
                 } else {
                     normal
                 };
-                vertex.normal = pack(normal, if sharp { 127 } else { 0 });
+                vertex.normal = pack(normal, if sharp { joins[n as usize] } else { 0 });
             }
         }
         vertices
@@ -438,5 +491,65 @@ mod tests {
         assert_eq!(vertices.iter().filter(|v| v.neighbor[3] != 0).count(), 4);
         mesh.facets[1].face = 1;
         assert!(s.vertices(&mesh).iter().all(|v| v.neighbor[3] != 0));
+    }
+
+    #[test]
+    fn coarse_fillet_skips_diagonal_strokes_and_joins_but_keeps_real_creases() {
+        // Two fans on a cylinder parallel to X. The triangles either side
+        // of edge 0-1 turn 53 degrees, but both fans have the same normal.
+        let strip = |rise, flank, other_face| {
+            let middle = [[0, 1, 2], [3, 1, 0]];
+            let left = [[1, 5, 2], [5, 4, 2], [4, 0, 2]];
+            let right = [[0, 6, 3], [6, 7, 3], [7, 1, 3]];
+            let mesh = Mesh {
+                nodes: vec![
+                    [0., -1., 0.],
+                    [0., 1., 0.],
+                    [-1., 0., rise],
+                    [1., 0., rise],
+                    [-2., -1., flank],
+                    [-2., 1., flank],
+                    [2., -1., flank],
+                    [2., 1., flank],
+                ],
+                facets: middle
+                    .into_iter()
+                    .chain(left)
+                    .chain(right)
+                    .enumerate()
+                    .map(|(i, nodes)| Facet {
+                        nodes,
+                        owner: 0,
+                        face: u32::from(other_face == Some(i)),
+                    })
+                    .collect(),
+                ..Mesh::default()
+            };
+            Surface::new(&mesh, &[]).vertices(&mesh)
+        };
+        // The shared edge is opposite corner 2 then corner 0.
+        let flags = |v: &[Vertex]| [v[2].neighbor[3], v[3].neighbor[3]];
+        let round = strip(0.5, 0., None);
+        assert_eq!(flags(&round), [0; 2]);
+        assert!(round.iter().all(|v| v.normal[3] == 0));
+        assert_ne!(round[2].neighbor[..3], [0; 3]); // still available for silhouettes
+
+        // A smooth patch border meets the hidden diagonal at node 1.
+        // Its join should only appear when the patch is highlighted.
+        let seam = strip(0.5, 0., Some(2));
+        assert_eq!(flags(&seam), [0; 2]);
+        assert_eq!(seam[0].neighbor[3], -127);
+        assert_eq!([seam[0].normal[3], seam[1].normal[3]], [0, -127]);
+
+        // A patch crease still gets both strokes and the endpoint joins.
+        let border = strip(0.5, 0., Some(1));
+        assert_eq!(flags(&border), [127; 2]);
+        assert_eq!([border[0].normal[3], border[1].normal[3]], [127; 2]);
+
+        // Preserve a sustained ridge with flat or curved flanks, and a
+        // fold past 90 degrees even when the surrounding normals agree.
+        for (rise, flank) in [(0.5, 1.), (0.5, 0.8), (1.5, 0.)] {
+            assert_eq!(flags(&strip(rise, flank, None)), [127; 2]);
+        }
     }
 }
