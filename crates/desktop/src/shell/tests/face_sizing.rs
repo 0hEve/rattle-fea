@@ -17,7 +17,8 @@ fn pick_and_edit_a_face_without_leaving_mesh_or_committing_the_draft() {
     }
     ui.app.go(Tab::Mesh);
     ui.frame(vec![]);
-    ui.click_pos(pos2(652.0, 430.0));
+    ui.frame(vec![]);
+    ui.click_pos(pos2(620.0, 430.0));
     let face = ui.app.doc.selected.clone().unwrap();
     assert_eq!(ui.app.tab, Tab::Mesh);
     assert!(!ui.app.has_draft());

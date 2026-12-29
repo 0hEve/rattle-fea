@@ -1,12 +1,12 @@
 # Inspect a section through a solid
 
-Open the [drilled plate](../examples/plate.json) in the [desktop](desktop.md).
-In the bottom viewport toolbar, open the orientation menu next to **Fit**
-(initially **Home**) and choose **Section inspector**. The window can be
-moved and resized. Drag the slider or click its value to enter a coordinate
-in mm. Changing axes starts at the middle of the part.
-On meshes with one million or more tetrahedra, release the slider to update
-the cut.
+Open the [drilled plate](../examples/plate.json) in the [desktop](desktop.md)
+and choose **Section**. The side nearer to you is removed. Drag the round
+handle on the plane in the view or the slider in the panel, or click the value
+to enter a coordinate in mm. The mirror button shows the other side of the
+same cut. Changing axes starts at the middle of the part.
+On meshes with one million or more tetrahedra, release the handle or slider to
+update the cut. The view shows the open shell until then.
 
 * **Z = 3 mm** shows the plate in plan, including the open bore. Its ideal
   area is `40 × 24 − π × 4² ≈ 909.73 mm²`.
@@ -14,14 +14,20 @@ the cut.
   they have an ideal area of `(24 − 8) × 6 = 96 mm²`. The finite mesh
   approximates the circular wall with flat faces.
 
-Before solving, the cut shows element boundaries. After **Solve**, the
+Before solving, the exposed face is hatched in the view and the plot in the
+panel shows element boundaries. After **Solve**, the view colors the exposed
+face with the chosen field, on the same scale as the surface and moving with
+the deformed elements.
+
+The plot in the panel always shows the undeformed plane straight on. Its
 legend runs from zero to the highest raw von Mises stress on this cut.
 Hover to see the sampled undeformed coordinates, zero-based element ID and
 stress. Hover over the minimum or maximum below the plot to locate its
-element. The 3D field, camera and deformation scale do not affect the cut.
-The **Force (N)** table compares the integrated **Cut** force with the
-**Nodal** sum on the positive side. Hover over a row label for its meaning
-or a number for the value before display rounding.
+element. The 3D field, camera and deformation scale do not affect the plot or
+its numbers. The table under **Force through the cut, N** compares the
+integrated **Cut** force with the **Nodal** sum on the positive side. Hover
+over the heading for their meaning or a number for the value before display
+rounding.
 
 ## Query the same section through MCP
 

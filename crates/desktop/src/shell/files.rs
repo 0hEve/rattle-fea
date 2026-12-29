@@ -5,12 +5,14 @@ use rattle_core::V3;
 use rfd::FileDialog;
 use std::path::Path;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum FileAction {
     New,
     Example,
     Import,
     Open,
+    /// A study or solid dropped on the window.
+    Dropped(PathBuf),
     Close,
 }
 
@@ -27,6 +29,12 @@ pub(super) enum Dialog {
         scale: Option<f64>,
         mesh: MeshSettings,
     },
+    About,
+}
+
+fn is_study(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
 fn name(path: &Path) -> String {
@@ -73,6 +81,35 @@ impl Desktop {
         self.display = Display::default();
         self.viewport.reset();
         self.go(if example { Tab::Results } else { Tab::Study });
+        Ok(())
+    }
+
+    /// Accept one study or solid from the file manager.
+    pub(super) fn dropped(&mut self, ctx: &Context) {
+        let path = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        if let Some(path) = path {
+            self.file_action(ctx, FileAction::Dropped(path));
+        }
+    }
+
+    fn import(&mut self, path: PathBuf) -> Result<()> {
+        let stl = match path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .as_str()
+        {
+            "stl" => true,
+            "step" | "stp" => false,
+            _ => bail!("Choose a study (.json) or a STEP or STL file"),
+        };
+        self.dialog = Some(Dialog::Import {
+            path,
+            stl,
+            scale: None,
+            mesh: MeshSettings::default(),
+        });
         Ok(())
     }
 
@@ -167,25 +204,11 @@ impl Desktop {
                     .add_filter("Solid geometry", &["step", "stp", "stl"])
                     .pick_file()
                 {
-                    let stl = match path
-                        .extension()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase()
-                        .as_str()
-                    {
-                        "stl" => true,
-                        "step" | "stp" => false,
-                        _ => bail!("Choose a STEP or STL file"),
-                    };
-                    self.dialog = Some(Dialog::Import {
-                        path,
-                        stl,
-                        scale: None,
-                        mesh: MeshSettings::default(),
-                    });
+                    self.import(path)?;
                 }
             }
+            FileAction::Dropped(path) if is_study(&path) => self.open(path)?,
+            FileAction::Dropped(path) => self.import(path)?,
             FileAction::Close => {
                 self.closing = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -213,19 +236,21 @@ impl Desktop {
         let mut save = false;
         let mut cancel = false;
         let mut refinement = None;
+        let c = theme::palette(&ctx.style().visuals);
+        let frame = Frame::window(&ctx.style()).inner_margin(Margin::same(20));
         let response = Modal::new("file dialog".into())
-            .frame(Frame::popup(&ctx.style()).inner_margin(16))
-            .backdrop_color(Color32::from_black_alpha(54))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(if c.dark { 130 } else { 70 }))
             .show(ctx, |ui| {
-                ui.set_width(344.0);
-                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.set_width(360.0);
+                ui.spacing_mut().item_spacing.y = 9.0;
                 let mut enabled = true;
                 let label = match &mut dialog {
                     Dialog::Unsaved(_) => {
                         ui.heading("Keep your changes?");
                         ui.label(format!("{} has unsaved changes.", self.doc.name));
                         if self.has_draft() {
-                            ui.label("Cancel and apply the open editor to include those changes.");
+                            note(ui, "Cancel and apply the open editor to include those changes.");
                         }
                         "Discard"
                     }
@@ -234,7 +259,7 @@ impl Desktop {
                             ui.set_width(486.0);
                             ui.heading("Keep face assignments?");
                             ui.label("Keep supports, forces and pressures only if the CAD file is unchanged and every selected face still matches. If a check fails, the current study stays intact.");
-                            ui.weak("Clearing removes supports and surface loads. Gravity stays in either case.");
+                            note(ui, "Clearing removes supports and surface loads. Gravity stays in either case.");
                         } else {
                             ui.heading("Rebuild imported faces?");
                             ui.label("A new mesh can reuse a face ID for a different surface. A successful remesh will remove all face supports, forces and pressures. Gravity stays in place.");
@@ -243,8 +268,8 @@ impl Desktop {
                     }
                     Dialog::Block(dimensions, mesh) => {
                         ui.heading("New block");
-                        ui.label("Dimensions in mm");
-                        inspector::axes(ui, dimensions, 0.1, true);
+                        components(ui, dimensions, 0.1, true, "mm");
+                        ui.add_space(2.0);
                         mesh_size(ui, &mut mesh.size_mm);
                         enabled = dimensions.iter().all(|n| *n > 0.0) && mesh.size_mm > 0.0;
                         "Create and mesh"
@@ -254,47 +279,68 @@ impl Desktop {
                         ui.add(Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate())
                             .on_hover_text(path.display().to_string());
                         if *stl {
-                            ui.label("STL has no units. Choose the source unit.");
-                            ui.horizontal(|ui| {
-                                for (unit, multiplier) in [("mm", 1.0), ("cm", 10.0), ("m", 1000.0), ("in", 25.4)] {
-                                    ui.selectable_value(scale, Some(multiplier), unit);
-                                }
-                                if ui.button("Custom").clicked() { *scale = Some(1.0); }
-                            });
+                            note(ui, "STL files carry no units. Choose the unit this one was drawn in.");
+                            let units = [("mm", 1.0), ("cm", 10.0), ("m", 1000.0), ("in", 25.4)];
+                            let known = units.iter().any(|(_, n)| *scale == Some(*n));
+                            let mut choice = match *scale {
+                                Some(_) if !known => Some(None),
+                                scale => scale.map(Some),
+                            };
+                            let mut choices: Vec<_> = units
+                                .iter()
+                                .map(|&(unit, n)| (Some(Some(n)), unit, ""))
+                                .collect();
+                            choices.push((Some(None), "Custom", "Enter your own scale"));
+                            if segments(ui, &mut choice, &choices) {
+                                *scale = choice.map(|n| n.unwrap_or(2.0));
+                            }
                             if let Some(n) = scale {
-                                ui.horizontal(|ui| {
-                                    ui.label("mm per source unit");
-                                    ui.add(value_field(n).speed(0.01).max_decimals(10));
-                                });
+                                let field = value_field(n).speed(0.01).max_decimals(10).suffix(" mm");
+                                input(ui, "One source unit", field);
                             }
                             enabled = scale.is_some_and(|s| s > 0.0 && s.is_finite());
                             inspector::split_stl_planes(ui, &mut mesh.split_stl_planes);
                         } else {
-                            ui.label("The STEP reader converts the file’s length units to mm.");
+                            note(ui, "The STEP reader converts the file’s length units to mm.");
                         }
                         mesh_size(ui, &mut mesh.size_mm);
                         enabled &= mesh.size_mm > 0.0;
                         "Import and mesh"
                     }
+                    Dialog::About => {
+                        ui.set_width(440.0);
+                        about(ui);
+                        "Close"
+                    }
                 };
-                ui.separator();
-                ui.horizontal(|ui| {
-                    cancel = ui.button("Cancel").clicked();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Dialog::Remesh { keep: keep @ Some(_), .. } = &mut dialog {
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // The safest useful action sits last and is the filled one.
+                    match &mut dialog {
+                        Dialog::About => cancel = secondary(ui, label).clicked(),
+                        Dialog::Remesh { keep: keep @ Some(_), .. } => {
                             if primary(ui, "Keep assignments and mesh").clicked() {
                                 refinement = keep.take();
                             }
-                            accept = ui.button(RichText::new(label).color(RED)).clicked();
-                        } else if matches!(dialog, Dialog::Unsaved(_)) {
+                            accept = destructive(ui, label).clicked();
+                        }
+                        Dialog::Remesh { .. } => accept = destructive(ui, label).clicked(),
+                        Dialog::Unsaved(_) => {
                             if !self.has_draft() {
                                 save = primary(ui, "Save").clicked();
                             }
-                            accept = ui.button(RichText::new(label).color(RED)).clicked();
-                        } else {
-                            accept = ui.add_enabled_ui(enabled, |ui| primary(ui, label)).inner.clicked();
+                            accept = destructive(ui, label).clicked();
                         }
-                    });
+                        _ => {
+                            accept = ui
+                                .add_enabled_ui(enabled, |ui| primary(ui, label))
+                                .inner
+                                .clicked();
+                        }
+                    }
+                    if !matches!(dialog, Dialog::About) {
+                        cancel = secondary(ui, "Cancel").clicked();
+                    }
                 });
             });
         if cancel || response.should_close() {
@@ -310,6 +356,7 @@ impl Desktop {
             return;
         }
         let result = match dialog {
+            Dialog::About => Ok(()),
             Dialog::Unsaved(action) => {
                 if save {
                     let result = self.save(false);
@@ -346,8 +393,29 @@ impl Desktop {
 }
 
 fn mesh_size(ui: &mut Ui, size: &mut f64) {
+    let field = value_field(size).speed(0.05).max_decimals(8).suffix(" mm");
+    input(ui, "Target element size", field);
+}
+
+fn about(ui: &mut Ui) {
     ui.horizontal(|ui| {
-        ui.label("Target element size");
-        ui.add(value_field(size).speed(0.05).max_decimals(8).suffix(" mm"));
+        let c = theme::of(ui);
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+        Icon::Rattle.draw(ui.painter(), r.center(), 36.0, c, c.ink);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.heading("Rattle FEA");
+            note(ui, format!("Version {}", env!("CARGO_PKG_VERSION")));
+        });
+    });
+    ui.label(
+        "Linear static analysis of one homogeneous, isotropic solid with four-node tetrahedra.",
+    );
+    note(ui, "Contact, plasticity, large displacement, buckling and dynamics are outside this model. Check mesh sensitivity before using a result.");
+    ui.collapsing("Typeface license", |ui| {
+        note(ui, "The interface is set in Barlow.");
+        ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+            note(ui, theme::FONT_LICENSE);
+        });
     });
 }

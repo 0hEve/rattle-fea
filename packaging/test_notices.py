@@ -120,6 +120,22 @@ class NoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Missing"):
             self.render()
 
+    def test_desktop_fonts_include_their_license_once_and_require_review_on_change(self):
+        (self.crate("example") / "LICENSE").write_text("terms")
+        output = self.render()
+        terms = (notices.DESKTOP_FONTS / "OFL.txt").read_text(encoding="utf-8").strip()
+        self.assertIn("The Barlow Project Authors", terms)
+        self.assertEqual(output.count(terms), 1)
+        for font in ("Barlow-Medium.ttf", "Barlow-SemiBold.ttf"):
+            self.assertIn(font, output)
+            (self.root / font).touch()
+        with patch.object(notices, "DESKTOP_FONTS", self.root):
+            with self.assertRaisesRegex(SystemExit, "Missing"):
+                self.render()
+            (self.root / "other.ttf").touch()
+            with self.assertRaisesRegex(SystemExit, "Review the bundled desktop fonts"):
+                self.render()
+
     @patch.object(package, "windows_resource", return_value="icon.res")
     @patch.object(package.subprocess, "check_output")
     def test_windows_unions_both_builds_including_cached_artifacts(self, output, resource):

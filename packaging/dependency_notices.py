@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 
 
 SUPPLEMENTS = Path(__file__).resolve().with_name("notices")
+DESKTOP_FONTS = Path(__file__).resolve().parents[1] / "crates/desktop/assets/fonts"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 NOTICE = re.compile(r"^(?:(?:un)?licen[cs]e|notices?|copying|copyright)(?:[-_.]|$)", re.I)
 
@@ -149,6 +150,13 @@ def render(metadata, built):
         for label, text in notices(package, roots):
             number = texts.setdefault(text, len(texts) + 1)
             lines.append(f"    [{number}] {label}")
+    # Barlow is embedded by the desktop directly, outside Cargo's crate metadata.
+    faces = ["Barlow-Medium.ttf", "Barlow-SemiBold.ttf"]
+    if sorted(p.name for p in DESKTOP_FONTS.glob("*.ttf")) != faces:
+        raise SystemExit("Review the bundled desktop fonts before packaging.")
+    terms = read(DESKTOP_FONTS, "OFL.txt")
+    number = texts.setdefault(terms, len(texts) + 1)
+    lines.extend(["", "Barlow (SIL Open Font License 1.1)", f"    [{number}] {', '.join(faces)}"])
     lines.extend(["", "License and notice texts", "========================"])
     for text, number in texts.items():
         lines.extend(["", f"[{number}]", "", text])

@@ -1,8 +1,14 @@
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, StrokeKind};
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Area, Button, Color32, Id, Layout, Order, Painter, Popup,
+    PopupCloseBehavior, Rect, RichText, Sense, Ui,
+};
 use glam::DVec3;
 use rattle_core::{Mesh, Solution, Tensor, V3};
 
-use super::Pick;
+use super::{Pick, View};
+use crate::icons::Icon;
+use crate::theme::{self, bold, font, SMALL};
+use crate::widgets::{chooser, tool, value_field};
 
 #[derive(PartialEq, Copy, Clone, Debug)]
 pub enum Field {
@@ -23,46 +29,60 @@ pub enum Field {
 }
 
 impl Field {
-    fn title(self) -> &'static str {
+    const STRESS: [Self; 9] = [
+        Self::VonMises,
+        Self::PrincipalMax,
+        Self::PrincipalMin,
+        Self::Sxx,
+        Self::Syy,
+        Self::Szz,
+        Self::Sxy,
+        Self::Syz,
+        Self::Szx,
+    ];
+    const MOTION: [Self; 4] = [Self::Displacement, Self::Ux, Self::Uy, Self::Uz];
+
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Solid => "Solid",
-            Self::VonMises => "von Mises",
-            Self::PrincipalMax => "Max principal",
-            Self::PrincipalMin => "Min principal",
+            Self::Solid => "No field",
+            Self::VonMises => "von Mises stress",
+            Self::PrincipalMax => "Max principal stress",
+            Self::PrincipalMin => "Min principal stress",
             Self::Displacement => "Displacement",
             Self::Ux => "Displacement X",
             Self::Uy => "Displacement Y",
             Self::Uz => "Displacement Z",
-            Self::Sxx => "Stress XX",
-            Self::Syy => "Stress YY",
-            Self::Szz => "Stress ZZ",
-            Self::Sxy => "Shear XY",
-            Self::Syz => "Shear YZ",
-            Self::Szx => "Shear ZX",
+            Self::Sxx => "Normal stress XX",
+            Self::Syy => "Normal stress YY",
+            Self::Szz => "Normal stress ZZ",
+            Self::Sxy => "Shear stress XY",
+            Self::Syz => "Shear stress YZ",
+            Self::Szx => "Shear stress ZX",
         }
     }
 
-    pub fn probe(self, solution: &Solution, pick: Pick) -> String {
+    pub fn unit(self) -> &'static str {
         if self.nodal() {
-            format!(
-                "Node {}  ·  {} mm",
-                pick.node,
-                number(self.displacement(solution.displacement[pick.node]))
-            )
+            "mm"
         } else {
-            format!(
-                "Element {}  ·  {} MPa",
-                pick.element,
-                number(self.stress(solution.stress[pick.element]))
-            )
+            "MPa"
         }
     }
 
-    fn nodal(self) -> bool {
+    /// The value a pick shows, from the node or element the scale colors.
+    pub fn sample(self, solution: &Solution, pick: Pick) -> f64 {
+        if self.nodal() {
+            self.displacement(solution.displacement[pick.node])
+        } else {
+            self.stress(solution.stress[pick.element])
+        }
+    }
+
+    pub fn nodal(self) -> bool {
         matches!(self, Self::Displacement | Self::Ux | Self::Uy | Self::Uz)
     }
 
-    fn displacement(self, u: V3) -> f64 {
+    pub fn displacement(self, u: V3) -> f64 {
         match self {
             Self::Displacement => DVec3::from_array(u).length(),
             Self::Ux => u[0],
@@ -72,7 +92,7 @@ impl Field {
         }
     }
 
-    fn stress(self, s: Tensor) -> f64 {
+    pub fn stress(self, s: Tensor) -> f64 {
         match self {
             Self::VonMises => rattle_core::von_mises(s),
             Self::PrincipalMax => rattle_core::principal_stresses(s)[0],
@@ -107,9 +127,14 @@ const SIGNED: [[u8; 3]; 7] = [
     [177, 42, 48],
 ];
 
+/// A value and the node or element that holds it.
+pub(super) type Extreme = (f64, usize);
+
 pub(super) struct Plot {
     pub field: Field,
     pub palette: [[u8; 3]; 7],
+    pub min: Extreme,
+    pub max: Extreme,
     low: f64,
     high: f64,
 }
@@ -117,21 +142,26 @@ pub(super) struct Plot {
 impl Plot {
     pub fn new(field: Field, displacement: &[V3], stress: &[Tensor]) -> Self {
         // Use the entire analysis for the scale, including buried elements.
-        let mut low = f64::INFINITY;
-        let mut high = f64::NEG_INFINITY;
-        let mut include = |v: f64| {
-            low = low.min(v);
-            high = high.max(v);
+        let mut min = (f64::INFINITY, 0);
+        let mut max = (f64::NEG_INFINITY, 0);
+        let mut include = |i: usize, v: f64| {
+            if v < min.0 {
+                min = (v, i);
+            }
+            if v > max.0 {
+                max = (v, i);
+            }
         };
         if field.nodal() {
-            for &u in displacement {
-                include(field.displacement(u));
+            for (i, &u) in displacement.iter().enumerate() {
+                include(i, field.displacement(u));
             }
         } else {
-            for &s in stress {
-                include(field.stress(s));
+            for (i, &s) in stress.iter().enumerate() {
+                include(i, field.stress(s));
             }
         }
+        let (mut low, mut high) = (min.0, max.0);
         let signed = low < 0.0 && high > 0.0;
         if signed {
             high = high.max(-low);
@@ -144,10 +174,17 @@ impl Plot {
         }
         Self {
             field,
+            min,
+            max,
             low,
             high,
             palette: if signed { SIGNED } else { MAGNITUDE },
         }
+    }
+
+    /// Whether the field varies enough for the location of its peak to matter.
+    pub fn varies(&self) -> bool {
+        self.max.0 - self.min.0 > 0.01 * self.max.0.abs().max(self.min.0.abs())
     }
 
     pub fn values(&self, mesh: &Mesh, displacement: &[V3], stress: &[Tensor]) -> Vec<f32> {
@@ -169,171 +206,297 @@ impl Plot {
         values
     }
 
-    fn normalize(&self, value: f64) -> f32 {
+    pub fn normalize(&self, value: f64) -> f32 {
         if self.high == self.low {
             return if self.high == 0.0 { 0.0 } else { 0.5 };
         }
         ((value - self.low) / (self.high - self.low)) as f32
     }
 
-    pub fn compact(rect: Rect) -> bool {
-        rect.width() < 575. || rect.height() < 365.
+    fn color(&self, i: usize) -> Color32 {
+        let [r, g, b] = self.palette[i];
+        Color32::from_rgb(r, g, b)
     }
 
-    fn height(&self, rect: Rect) -> f32 {
+    /// The gradient with its ticks. The needle reads the point under the cursor.
+    fn ruler(&self, ui: &mut Ui, needle: Option<f64>) {
+        let c = theme::of(ui);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::hover());
+        let p = ui.painter();
+        let bar = Rect::from_min_size(r.min, vec2(r.width(), 11.0));
         if self.high == self.low {
-            12.
+            let color = self.color(if self.high == 0.0 { 0 } else { 3 });
+            p.rect_filled(bar, 2.0, color);
+            let at = r.left_bottom() + vec2(0.0, 1.0);
+            p.text(
+                at,
+                Align2::LEFT_BOTTOM,
+                number(self.high),
+                font(SMALL),
+                c.dim,
+            );
         } else {
-            (rect.height() * 0.27).clamp(72., 175.)
-        }
-    }
-
-    pub fn bounds(&self, rect: Rect, warp: f64, outline: bool) -> Rect {
-        let size = if Self::compact(rect) {
-            let reserve = if rect.width() >= 320. { 150. } else { 30. };
-            vec2((rect.width() - reserve).clamp(135., 260.), 78.)
-        } else {
-            vec2(137., self.height(rect) + 73.)
-        };
-        let footer = if warp == 0. {
-            0.
-        } else if outline {
-            40.
-        } else {
-            22.
-        };
-        Rect::from_min_size(rect.left_top() + vec2(15., 15.), size + vec2(0., footer))
-    }
-
-    pub fn legend(&self, painter: &Painter, rect: Rect, warp: f64, outline: bool) {
-        let flat = self.high == self.low;
-        let compact = Self::compact(rect);
-        let label_color = Color32::from_rgb(39, 58, 76);
-        let sub_color = Color32::from_rgb(75, 96, 116);
-        let box_rect = self.bounds(rect, warp, outline);
-        let corner = box_rect.min;
-        painter.rect(
-            box_rect,
-            6.,
-            Color32::from_white_alpha(231),
-            (1., Color32::from_rgb(202, 212, 221)),
-            StrokeKind::Inside,
-        );
-        painter.text(
-            corner + vec2(12., 8.),
-            Align2::LEFT_TOP,
-            self.field.title(),
-            FontId::proportional(14.),
-            label_color,
-        );
-        let units = if self.field.nodal() {
-            "Nodal  ·  mm"
-        } else {
-            "Raw per tet  ·  MPa"
-        };
-        painter.text(
-            corner + vec2(12., 26.),
-            Align2::LEFT_TOP,
-            units,
-            FontId::proportional(11.5),
-            sub_color,
-        );
-        let bar = if compact {
-            Rect::from_min_size(corner + vec2(12., 44.), vec2(box_rect.width() - 24., 8.))
-        } else {
-            Rect::from_min_size(corner + vec2(13., 54.), vec2(11., self.height(rect)))
-        };
-        let color = |i: usize| {
-            let [r, g, b] = self.palette[i];
-            Color32::from_rgb(r, g, b)
-        };
-        if flat {
-            painter.rect_filled(bar, 2., color(if self.high == 0.0 { 0 } else { 3 }));
-        } else {
+            let x = |value: f64| bar.left() + bar.width() * self.normalize(value);
             let mut strip = egui::Mesh::default();
             for i in 0..=6 {
-                let t = i as f32 / 6.;
-                if compact {
-                    let x = bar.left() + bar.width() * t;
-                    strip.colored_vertex(pos2(x, bar.top()), color(i));
-                    strip.colored_vertex(pos2(x, bar.bottom()), color(i));
-                } else {
-                    let y = bar.bottom() - bar.height() * t;
-                    strip.colored_vertex(pos2(bar.left(), y), color(i));
-                    strip.colored_vertex(pos2(bar.right(), y), color(i));
-                }
+                let x = bar.left() + bar.width() * i as f32 / 6.0;
+                strip.colored_vertex(pos2(x, bar.top()), self.color(i));
+                strip.colored_vertex(pos2(x, bar.bottom()), self.color(i));
                 let k = 2 * i as u32;
                 if k > 0 {
                     strip.add_triangle(k - 2, k - 1, k);
                     strip.add_triangle(k, k - 1, k + 1);
                 }
             }
-            painter.add(strip);
-        }
-        let font = FontId::monospace(11.5);
-        if compact {
-            painter.text(
-                bar.left_bottom() + vec2(0., 4.),
-                Align2::LEFT_TOP,
-                number(self.low),
-                font.clone(),
-                label_color,
-            );
-            if !flat {
-                painter.text(
-                    bar.right_bottom() + vec2(0., 4.),
-                    Align2::RIGHT_TOP,
-                    number(self.high),
-                    font,
-                    label_color,
-                );
+            p.add(strip);
+            // Fade the colors no element or node uses on a symmetric scale.
+            for unused in [
+                Rect::from_min_max(bar.min, pos2(x(self.min.0), bar.bottom())),
+                Rect::from_min_max(pos2(x(self.max.0), bar.top()), bar.max),
+            ] {
+                if unused.width() > 1.5 {
+                    p.rect_filled(unused, 0.0, c.panel.gamma_multiply(0.78));
+                }
             }
-        } else {
-            let steps = if flat {
-                0
-            } else if bar.height() >= 120. {
-                6
-            } else {
-                4
+            let pill = needle.map(|value| {
+                let x = x(value).clamp(bar.left() + 1.0, bar.right() - 1.0);
+                let text = p.layout_no_wrap(number(value), bold(SMALL), c.ink);
+                let half = text.size().x / 2.0 + 6.0;
+                let center = x.clamp(r.left() + half - 4.0, r.right() - half + 4.0);
+                let at = pos2(center, r.bottom() - 6.5);
+                let pill = Rect::from_center_size(at, vec2(2.0 * half, 17.0));
+                (x, text, pill)
+            });
+            let steps = match bar.width() {
+                w if w >= 400.0 => 6,
+                w if w >= 250.0 => 4,
+                _ => 2,
             };
             for i in 0..=steps {
-                let t = if flat { 0.5 } else { i as f64 / steps as f64 };
-                let y = bar.bottom() - bar.height() * t as f32;
-                painter.hline(bar.right() + 2. ..=bar.right() + 7., y, (1., sub_color));
-                painter.text(
-                    pos2(bar.right() + 12., y),
-                    Align2::LEFT_CENTER,
-                    number(self.low + t * (self.high - self.low)),
-                    font.clone(),
-                    label_color,
-                );
+                let t = i as f64 / steps as f64;
+                let x = bar.left() + bar.width() * t as f32;
+                let text = number(self.low + t * (self.high - self.low));
+                let text = p.layout_no_wrap(text, font(SMALL), c.dim);
+                let left = match i {
+                    0 => x,
+                    i if i == steps => x - text.size().x,
+                    _ => {
+                        let tick = bar.bottom()..=bar.bottom() + 3.0;
+                        p.vline(x, tick, theme::stroke(1.0, c.edge));
+                        x - text.size().x / 2.0
+                    }
+                };
+                let at = pos2(left, r.bottom() + 1.0 - text.size().y);
+                let bounds = Rect::from_min_size(at, text.size()).expand2(vec2(3.0, 0.0));
+                // The reading replaces any tick label it would run into.
+                if pill.as_ref().is_none_or(|(.., p)| !p.intersects(bounds)) {
+                    p.galley(at, text, c.dim);
+                }
             }
-        }
-        if warp != 0. {
-            let pos = box_rect.left_bottom() + vec2(12., -16.);
-            if outline {
-                painter.line_segment(
-                    [pos, pos + vec2(16., 0.)],
-                    (1.5, Color32::from_rgb(92, 105, 120)),
-                );
-                painter.text(
-                    pos + vec2(22., 0.),
-                    Align2::LEFT_CENTER,
-                    "Undeformed",
-                    FontId::proportional(11.5),
-                    sub_color,
-                );
+            if let Some((x, text, pill)) = pill {
+                let stem = bar.top() - 3.0..=pill.top();
+                p.vline(x, stem.clone(), theme::stroke(4.0, c.panel));
+                p.vline(x, stem, theme::stroke(2.0, c.ink));
+                let line = theme::stroke(1.0, c.ink);
+                p.rect(pill, 4.0, c.panel, line, egui::StrokeKind::Inside);
+                p.galley(pill.center() - text.size() / 2.0, text, c.ink);
             }
-            let pos = pos - vec2(0., if outline { 18. } else { 0. });
-            painter.text(
-                pos,
-                Align2::LEFT_CENTER,
-                format!("Scale ×{}", number(warp)),
-                FontId::proportional(12.),
-                sub_color,
-            );
         }
     }
+}
+
+fn field_menu(ui: &mut Ui, field: &mut Field) {
+    ui.set_width(176.0);
+    ui.spacing_mut().item_spacing.y = 1.0;
+    ui.spacing_mut().interact_size.y = 23.0;
+    let c = theme::of(ui);
+    for (group, fields) in [
+        ("Stress, MPa", &Field::STRESS[..]),
+        ("Displacement, mm", &Field::MOTION[..]),
+    ] {
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(format!("  {group}"))
+                .font(font(SMALL))
+                .color(c.dim),
+        );
+        for &choice in fields {
+            entry(ui, field, choice);
+        }
+    }
+    ui.separator();
+    entry(ui, field, Field::Solid);
+}
+
+fn entry(ui: &mut Ui, field: &mut Field, choice: Field) {
+    let on = *field == choice;
+    let button = Button::new(choice.title())
+        .selected(on)
+        .frame_when_inactive(false)
+        .min_size(vec2(ui.available_width(), 0.0));
+    if ui.add(button).clicked() {
+        *field = choice;
+        ui.close();
+    }
+}
+
+fn deformation(ui: &mut Ui, view: &mut View, auto: f64) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    // Right to left.
+    let menu = tool(ui, Icon::Down, "Deformation presets", false);
+    Popup::menu(&menu).show(|ui| {
+        ui.set_width(226.0);
+        let true_scale = !view.auto_warp && view.warp == 1.0;
+        let none = !view.auto_warp && view.warp == 0.0;
+        for (label, on, warp) in [
+            ("Automatic, peak at 6% of the part", view.auto_warp, None),
+            ("True scale, 1×", true_scale, Some(1.0)),
+            ("Undeformed, 0×", none, Some(0.0)),
+        ] {
+            if ui.selectable_label(on, label).clicked() {
+                view.auto_warp = warp.is_none();
+                view.warp = warp.unwrap_or(auto);
+                ui.close();
+            }
+        }
+    });
+    let speed = (view.warp * 0.01).max(0.01);
+    let suffix = if view.auto_warp { "× auto" } else { "×" };
+    let field = value_field(&mut view.warp)
+        .range(0.0..=f32::MAX as f64)
+        .speed(speed)
+        .max_decimals(if view.auto_warp { 1 } else { 4 })
+        .suffix(suffix);
+    if ui
+        .add_sized([88.0, 24.0], field)
+        .on_hover_text("Deformation scale. Drag or type a factor. 0 shows the part undeformed.")
+        .changed()
+    {
+        view.auto_warp = false;
+    }
+    let (r, icon) = ui.allocate_exact_size(vec2(22.0, 24.0), Sense::hover());
+    let c = theme::of(ui);
+    Icon::Motion.draw(ui.painter(), r.center(), 17.0, c, c.dim);
+    icon.on_hover_text("Deformation scale");
+}
+
+/// The color scale names the field, changes it and reads it.
+pub(super) fn scale(
+    ui: &Ui,
+    free: Rect,
+    view: &mut View,
+    plot: Option<&Plot>,
+    auto: f64,
+    needle: Option<f64>,
+) -> Rect {
+    // Share the top edge with the view cube when there is room.
+    let room = free.width() - if free.width() >= 520.0 { 130.0 } else { 0.0 };
+    let width = room.clamp(210.0, 580.0);
+    let c = theme::of(ui);
+    Area::new(Id::new("scale"))
+        .order(Order::Middle)
+        .fixed_pos(free.min)
+        .constrain(false)
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            theme::floating(c)
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(width - 22.0);
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add_space(-8.0);
+                        let label = view.field.title();
+                        let limit = ui.available_width() - 146.0;
+                        let menu =
+                            chooser(ui, label, true, limit).on_hover_text("Change the field");
+                        Popup::menu(&menu)
+                            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| field_menu(ui, &mut view.field));
+                        if view.field != Field::Solid && width >= 430.0 {
+                            let (unit, tip) = if view.field.nodal() {
+                                (
+                                    "mm at nodes",
+                                    "Interpolated between the nodes of each element.",
+                                )
+                            } else {
+                                (
+                                    "MPa per element",
+                                    "Raw element values. Nothing is averaged between elements.",
+                                )
+                            };
+                            ui.label(RichText::new(unit).font(font(SMALL)).color(c.dim))
+                                .on_hover_text(tip);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            deformation(ui, view, auto);
+                        });
+                    });
+                    if let Some(plot) = plot {
+                        plot.ruler(ui, needle);
+                    }
+                });
+        })
+        .response
+        .rect
+}
+
+// The painter spans the whole window, including the space behind the panels.
+// Keep the label in the same clear area we used to frame the model.
+fn callout_rect(area: Rect, at: egui::Pos2, size: egui::Vec2, up: bool) -> Rect {
+    let dx = if at.x + 24.0 + size.x <= area.right() {
+        24.0
+    } else {
+        -24.0 - size.x
+    };
+    let room = 24.0 + size.y / 2.0;
+    let above = (up && at.y - room >= area.top()) || at.y + room > area.bottom();
+    let dy = if above { -room } else { 24.0 - size.y / 2.0 };
+    let min = (at + vec2(dx, dy)).min(area.max - size).max(area.min);
+    Rect::from_min_size(min, size)
+}
+
+/// Mark where the field peaks. A peak behind the surface gets a hollow ring.
+pub(super) fn callout(
+    p: &Painter,
+    area: Rect,
+    at: egui::Pos2,
+    up: bool,
+    hidden: bool,
+    label: &str,
+) {
+    let c = theme::palette(&p.ctx().style().visuals);
+    let text = p.layout_no_wrap(label.into(), bold(SMALL), c.ink);
+    let size = text.size() + vec2(12.0, 5.0);
+    let pill = callout_rect(area.shrink(4.0), at, size, up);
+    let elbow = if at.x < pill.center().x {
+        pill.left_center()
+    } else {
+        pill.right_center()
+    };
+    let line = [at + 5.0 * (elbow - at).normalized(), elbow];
+    for (width, color) in [(3.0, c.panel), (1.2, c.ink)] {
+        if hidden && width < 2.0 {
+            p.extend(egui::Shape::dashed_line(&line, (width, color), 3.0, 2.5));
+        } else {
+            p.line_segment(line, (width, color));
+        }
+    }
+    p.circle(
+        at,
+        4.5,
+        if hidden { Color32::TRANSPARENT } else { c.ink },
+        theme::stroke(1.6, if hidden { c.ink } else { c.panel }),
+    );
+    p.rect(
+        pill,
+        4.0,
+        c.panel,
+        theme::stroke(1.0, c.edge),
+        egui::StrokeKind::Inside,
+    );
+    p.galley(pill.center() - text.size() / 2.0, text, c.ink);
 }
 
 pub(super) fn number(value: f64) -> String {
@@ -355,6 +518,28 @@ pub(super) fn number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_labels_clear_the_panels_scale_and_navigation() {
+        let area = Rect::from_min_max(pos2(241., 145.), pos2(1048., 779.));
+        let size = vec2(91., 22.);
+        // The tip of the million-node cantilever sits by the Results panel.
+        let tip = pos2(961., 566.);
+        assert!(callout_rect(area, tip, size, true).right() < tip.x);
+        for at in [
+            area.min,
+            area.right_top(),
+            area.left_bottom(),
+            area.max,
+            tip,
+        ] {
+            for up in [false, true] {
+                let label = callout_rect(area, at, size, up);
+                assert!(area.contains_rect(label));
+                assert!(!label.contains(at));
+            }
+        }
+    }
 
     #[test]
     fn component_order_matches_the_engine() {
@@ -395,6 +580,11 @@ mod tests {
             let plot = Plot::new(field, &[], &stress);
             assert_eq!(plot.palette, SIGNED);
             assert_eq!((plot.low, plot.high), (-12., 12.));
+            // The callouts point at the elements that hold the extremes.
+            assert_eq!(plot.max.0, values.into_iter().fold(f64::MIN, f64::max));
+            assert_eq!(values[plot.max.1], plot.max.0);
+            assert_eq!(values[plot.min.1], plot.min.0);
+            assert!(plot.varies());
         }
     }
 
@@ -437,6 +627,7 @@ mod tests {
         for x in [-10., 10.] {
             let contour = Plot::new(Field::Sxx, &[], &[[x; 6], [x + 1e-8; 6]]);
             assert!((contour.normalize(x) - contour.normalize(x + 1e-8)).abs() < 1e-6);
+            assert!(!contour.varies());
         }
     }
 

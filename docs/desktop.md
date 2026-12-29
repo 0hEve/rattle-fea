@@ -2,7 +2,8 @@
 
 Run the native workbench from the repository root with a stable Rust toolchain.
 Development checks used Rust and Cargo 1.100.0, eframe and egui 0.33.3, and Gmsh
-5.0.0 for CAD. The window uses the Glow renderer and a 24-bit depth buffer.
+5.0.0 for CAD. The window uses the Glow renderer. The model is drawn off screen
+with a 24-bit depth buffer and up to four samples per pixel.
 
 ```sh
 cargo run --locked -p rattle-desktop
@@ -12,7 +13,7 @@ cargo run --locked -p rattle-desktop -- examples/plate.json
 
 With no argument, the app meshes and solves a 120 × 24 × 16 mm steel
 cantilever. The minimum X face is fixed. A total of 500 N acts downward at the
-other end. Choose **Rattle FEA → Cantilever example** to restore it.
+other end. Choose **File → Cantilever example** to restore it.
 
 A study path opens the same [study JSON](cli.md#set-up-a-study) used by the
 CLI. It meshes the model and leaves the setup open for review. Check the
@@ -20,15 +21,36 @@ supports and loads, then choose **Solve**. The [drilled plate](../examples/plate
 and other STEP or STL studies need [Gmsh](install-gmsh.md). Blocks work
 without it.
 
+## Find your way around
+
+The ribbon lists the commands from left to right in the order you build a
+study. Every command keeps its name at the minimum window size of 820 × 520
+points. **Solve** becomes **Cancel** while something is running.
+
+The model fills the window behind two floating panels. The **browser** on the
+left shows the study with the key value of each part, such as the overall
+size, the node count and the size of each load. Click a row to open its panel
+on the right, and click it again or press Escape to close the panel. The model
+moves over to stay in view until you orbit, pan or zoom yourself. Drag the
+inner edge of a panel to resize it, or collapse the browser to its title.
+
+The status line says what to do next. While a command is waiting, it says what
+for. The size of the mesh is on the right.
+
+The colors follow the light or dark setting of the system. Choose
+**File → Appearance** to switch for this session, or start with
+`--theme light` or `--theme dark`.
+
 ## Build a study
 
-1. Choose **New block** for a blank study, or **Import** for a single STEP,
-   STP or closed STL solid. STEP carries its units. For STL, select the source
+1. Choose **Block** for a blank study, or **Import** for a single STEP,
+   STP or closed STL solid. You can also drop a study or a solid on the window.
+   STEP carries its units. For STL, select the source
    unit or enter the number of mm per source unit. For inches, use 25.4.
    If a flat seat blends into a rounded edge, try
    [**Separate flat STL faces**](cad.md#separate-flat-stl-patches) during
    import or under **Mesh**. This option is off by default.
-   Inspect the resulting bounds and volume under the geometry in **Model**.
+   Inspect the resulting size, volume and mass under **Geometry**.
 2. Select **Material**. Choose a [preset](materials.md) or edit the name,
    Young’s modulus in MPa, Poisson’s ratio, density in kg/m³ and optional
    reference yield strength. Changes apply to this study only.
@@ -41,16 +63,18 @@ without it.
    a change or **Revert** to keep the current mesh.
 4. Click a surface or choose **Faces** and filter by ID. Inspect its area in
    mm², center, bounds and area-weighted mean outward normal. On curved
-   faces the mean normal can be short or zero. **Copy face ID** copies the
-   identifier used by the CLI and agents.
+   faces the mean normal can be short or zero. The copy button beside the
+   face name copies the identifier used by the CLI and agents.
 5. Choose **Support** to restrain all translations or only selected global
    axes. **Force** distributes a total vector in N by area across the face.
+   **Into the face** turns it square to a flat face and **Reverse** flips it.
    Positive **Pressure** acts inward in MPa. **Gravity** applies an
-   acceleration in m/s² to the whole body. Choose **Add**. Click an existing
-   item in **Model** to edit, retarget or delete it.
+   acceleration in m/s² to the whole body. The view shows the glyphs and
+   values while you edit. Choose **Add**. Click an existing item in the
+   browser to edit, retarget or delete it.
 6. Select the study name to adjust the relative tolerance and iteration
-   limit. **Solve** runs in the background. **Diagnostics** lists errors and
-   warnings from meshing and solving.
+   limit. **Solve** runs in the background. **Diagnostics** appears in the
+   browser when meshing or solving reports an error or a warning.
 
 The model uses mm, N and MPa. Vectors are in X, Y, Z order. Node and
 element IDs start at zero. Store the complete face ID in a study, for example
@@ -102,25 +126,37 @@ Inspect the new faces before reassigning loads or supports.
 ## Inspect the solution
 
 Drag to orbit. Shift-drag or use the middle or secondary button to pan.
-Scroll or pinch to zoom. The viewport includes a view cube and **Fit**.
-Use the field menu for the solid, von Mises stress, displacement magnitude,
-signed displacement components, or XX, YY, ZZ, XY, YZ and ZX stresses.
-The display switches toggle mesh edges, the undeformed outline and load and
-support markers.
+Scroll or pinch to zoom at the cursor. Click a side of the view cube to align
+the view. Its edges carry the global axes. The bar below the model has **Fit**
+(F), the standard views and Home, and switches for mesh edges, loads and
+supports, the undeformed outline and the peak locations. **?** lists the
+mouse and keyboard controls.
 
-To see stress inside the part, choose **Section inspector** in the orientation
-menu next to **Fit**. Select an axis and enter a position in mm. The
-[section guide](sections.md) explains how the cut handles holes and
-intersects each tetrahedron.
+The color scale names the field. Click the name to choose von Mises stress,
+the principal stresses, the XX, YY, ZZ, XY, YZ and ZX components, displacement
+magnitude or its signed components. Point at the model to read the value under
+the cursor. A needle marks it on the scale. Stresses are raw element values.
+Faded ends of a symmetric scale are colors that no element or node reaches.
+Labels on the model point at the peak, with a hollow ring and a dashed leader
+when the peak is behind the surface or cut away. The part is lightly shaded,
+so compare hue, not brightness, with the scale.
 
-**Auto** scales peak motion to 6% of the longest axis-aligned span. Enter
-`1` for true deformation or `0` for the undeformed mesh. The visual scale
+The deformation scale sits beside the field. It scales peak motion to 6% of
+the longest axis-aligned span. Enter `1` for true deformation or `0` for the
+undeformed mesh, or pick a preset from the arrow. The visual scale
 does not change numerical values or exports. A surface click reports the
 picked node’s reference coordinates, displacement and reaction, plus the
 incident tetrahedron’s raw stress components in MPa.
 
+To see stress inside the part, choose **Section**. Pick an axis and drag the
+round handle in the view, or enter a position in mm. The near side is removed
+and the exposed face shows the field on the same scale as the surface. The cut
+stays on while you use other panels. Choose **Remove** in its panel to restore
+the part. The [section guide](sections.md) explains how the cut handles holes
+and intersects each tetrahedron.
+
 In **Results**, the convergence graph plots relative residual on a logarithmic
-scale. Select **Iteration** (the default) or **Time** below the graph during
+scale. Select **Iteration** (the default) or **Time** above the graph during
 or after a solve. **Time** places each sample at its measured elapsed time
 (µs, ms or s). The clock starts with the solve worker, so setup can
 leave a gap before the first sample. The final point uses the checked residual
@@ -128,22 +164,26 @@ at completion. Hover to inspect both coordinates and the residual. The dashed
 line marks the requested tolerance. Long solves keep a bounded set of samples,
 including the first and most recent.
 
-Elapsed solve time, the final residual, forces by axis and strain energy appear in
-**Results**. Check force balance and [mesh convergence](convergence.md) before
-interpreting a stress peak. The model assumes small displacement and linear
-elasticity.
+The peaks come first. Click one to show its field. The bar under the peak
+stress compares it with the material’s reference yield strength, if it has
+one. This is a ratio, not a safety factor. Elapsed solve time, the final
+residual and strain energy follow the graph. **Equilibrium** compares applied
+loads, reactions and their imbalance as forces or as moments. Check it and
+[mesh convergence](convergence.md) before interpreting a stress peak. The
+model assumes small displacement and linear elasticity.
 
 ## Save, transfer and export
 
-Use the folder and disk icons or the **Rattle FEA** menu. On macOS use
+Use **Open**, **Save** and the **File** menu. On macOS use
 Command, and on Windows or Linux use Ctrl, with N for new, O for open,
 S for save, Shift+S for save as and Enter for solve. Escape clears a pick
-or cancels an open assignment editor.
+or cancels an open assignment editor. An editor you have not touched gives way
+to the next command.
 
 Study JSON stores the engineering inputs. Meshes, plots, camera position and
 result arrays are regenerated locally. CAD files stay separate. Paths below
 the study directory are saved relative to it. Other files retain their absolute
-paths. Hover over the short file label in the inspector to see the full path.
+paths. Hover over the short file label in a panel to see the full path.
 Keep the JSON and its referenced geometry together when handing it to an
 agent. Open the saved file again to load changes made by another program.
 

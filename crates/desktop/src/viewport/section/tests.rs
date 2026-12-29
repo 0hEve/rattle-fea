@@ -1,5 +1,5 @@
 use super::*;
-use crate::viewport::{Field, Viewport};
+use crate::viewport::{Click, Field, View, Viewport};
 use egui::{Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape, TextureId};
 use rattle_core::{build_mesh, solve, Cancel, Load, Mesh, Study};
 
@@ -26,8 +26,8 @@ fn raster_samples_retain_holes_and_omit_the_quad_diagonal() {
         samples.owners.iter().filter(|&&id| id == 17).count(),
         512 * 256
     );
-    assert_eq!(image[(512, 255)], Color32::from_rgb(191, 216, 240));
-    assert_eq!(image[(256, 200)], INK);
+    assert_eq!(image[(512, 255)], BARE);
+    assert_eq!(image[(256, 200)], LINING);
     assert_eq!(image[(10, 10)], Color32::TRANSPARENT);
     let rect = Rect::from_min_max(pos2(0., 0.), pos2(400., 200.));
     assert!(samples.sample(pos2(10., 10.), rect, 0.3).is_none());
@@ -46,9 +46,39 @@ struct Harness {
     solution: Option<Solution>,
     generation: u64,
     time: f64,
+    view: View,
+    click: Option<Click>,
 }
 
 impl Harness {
+    fn new(study: &str) -> Self {
+        let study: Study = serde_json::from_str(study).unwrap();
+        let mesh = build_mesh(&study.geometry, &study.mesh).unwrap();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        Self {
+            ctx,
+            viewport: Viewport::default(),
+            mesh,
+            study,
+            solution: None,
+            generation: 1,
+            time: 0.,
+            view: View {
+                field: Field::Solid,
+                markers: false,
+                ..View::default()
+            },
+            click: None,
+        }
+    }
+
+    fn solve(&mut self) {
+        self.solution =
+            Some(solve(&self.mesh, &self.study, &Cancel::new(false), &|_, _| {}).unwrap());
+        self.generation += 1;
+    }
+
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
         self.time += 0.25;
         let input = RawInput {
@@ -58,23 +88,28 @@ impl Harness {
             ..Default::default()
         };
         self.ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                self.viewport.show(
-                    ui,
-                    Scene {
-                        mesh: &self.mesh,
-                        solution: self.solution.as_ref(),
-                        study: &self.study,
-                        generation: self.generation,
-                        selected: None,
-                        field: Field::Solid,
-                        warp: 80.,
-                        wireframe: false,
-                        outline: true,
-                        markers: false,
-                    },
-                );
-            });
+            let scene = || Scene {
+                mesh: &self.mesh,
+                solution: self.solution.as_ref(),
+                study: &self.study,
+                marked: &self.study,
+                generation: self.generation,
+                selected: None,
+                auto_warp: 80.,
+            };
+            egui::SidePanel::right("section")
+                .exact_width(300.)
+                .show(ctx, |ui| {
+                    if self.viewport.sectioned() {
+                        self.viewport.section_panel(ui, &scene());
+                    }
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let free = ui.max_rect();
+                    self.click = self.viewport.show(ui, scene(), &mut self.view, free);
+                });
         })
     }
 
@@ -121,23 +156,12 @@ impl Harness {
 }
 
 #[test]
-fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_changes() {
-    let study: Study =
-        serde_json::from_str(include_str!("../../../../../examples/bar.json")).unwrap();
-    let mesh = build_mesh(&study.geometry, &study.mesh).unwrap();
-    let mut ui = Harness {
-        ctx: Context::default(),
-        viewport: Viewport::default(),
-        mesh,
-        study,
-        solution: None,
-        generation: 1,
-        time: 0.,
-    };
+fn panel_switches_planes_and_invalidates_only_for_plane_or_generation_changes() {
+    let mut ui = Harness::new(include_str!("../../../../../examples/bar.json"));
     ui.frame(vec![]);
     assert!(ui.viewport.section.state.is_none());
-    ui.click("Home");
-    ui.click("Section inspector");
+    ui.viewport.set_section(true);
+    ui.frame(vec![]);
     ui.frame(vec![]);
     assert!(ui.display().section.stress.is_none());
     assert!(ui.display().section.free_body.is_none());
@@ -188,15 +212,10 @@ fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_change
         .shapes
         .iter()
         .any(|s| { matches!(&s.shape, Shape::Text(t) if t.galley.text() == "52.375 mm") }));
-    ui.solution = Some(solve(&ui.mesh, &ui.study, &Cancel::new(false), &|_, _| {}).unwrap());
-    ui.generation += 1;
+    ui.solve();
+    ui.frame(vec![]);
     let solved = ui.frame(vec![]);
-    for label in [
-        "Force (N)",
-        "Cut (+X normal)",
-        "Nodal (+X side)",
-        "Cut − nodal",
-    ] {
+    for label in ["Force through the cut, N", "Cut", "Nodal", "Cut − nodal"] {
         assert!(
             solved
                 .shapes
@@ -219,15 +238,116 @@ fn view_menu_switches_planes_and_invalidates_only_for_plane_or_generation_change
         face: "x+".into(),
         total_n: [0., -500., 0.],
     }];
-    ui.solution = Some(solve(&ui.mesh, &ui.study, &Cancel::new(false), &|_, _| {}).unwrap());
-    ui.generation += 1;
+    ui.solve();
     ui.frame(vec![]);
     let comparison = ui.display().section.free_body.as_ref().unwrap();
     assert_eq!(comparison.positive_side_nodal_n[0], 0.);
     assert!((comparison.positive_side_nodal_n[1] + 500.).abs() < 1e-8);
-    ui.viewport.section.open = false;
+    ui.viewport.set_section(false);
     ui.frame(vec![]);
     assert!(ui.viewport.section.state.is_none());
+}
+
+#[test]
+fn cap_follows_the_deformed_elements_and_hides_what_was_cut_away() {
+    let mut ui = Harness::new(include_str!("../../../../../examples/bar.json"));
+    ui.solve();
+    ui.viewport.set_section(true);
+    ui.frame(vec![]);
+    ui.click("X");
+    ui.frame(vec![]);
+    let surface = &ui.viewport.cache.as_ref().unwrap().surface;
+    let cut = ui.viewport.section.cut(surface).unwrap();
+    // The initial view looks toward −X, so the far end is removed.
+    assert_eq!((cut.normal, cut.offset), (DVec3::X, 0.));
+    let (cap, serial) = ui.viewport.section.cap().unwrap();
+    assert!(!cap.triangles.is_empty());
+    // A bar in tension stretches in proportion to X.
+    let end = ui.solution.as_ref().unwrap().summary.max_displacement_mm;
+    for [base, motion] in cap.triangles.iter().flat_map(|t| &t.corners) {
+        assert!((base.x - 50.).abs() < 1e-9);
+        assert!((motion.x - end / 2.).abs() < 1e-7, "{motion:?}");
+    }
+    let plot = Plot::new(Field::Ux, &ui.solution.as_ref().unwrap().displacement, &[]);
+    let values = cap.values(&plot, ui.solution.as_ref().unwrap());
+    assert!(values.iter().all(|v| (v - 0.5).abs() < 1e-3));
+
+    let toward = |x: f64| DVec3::new(x, 0.2, 0.1);
+    let (_, t, _) = cap
+        .pick(toward(100.), -DVec3::X, surface.origin, 0.)
+        .unwrap();
+    assert!((t - 100.).abs() < 1e-9);
+    // Without the cap in the way the ray only finds the far end of the bar.
+    let near = surface.pick(&ui.mesh, toward(100.), -DVec3::X, 0., None);
+    let (hit, _) = near.unwrap();
+    assert_eq!(ui.mesh.faces[hit.face].id, "x+");
+    let behind = surface.pick(&ui.mesh, toward(100.), -DVec3::X, 0., Some(cut));
+    assert_eq!(ui.mesh.faces[behind.unwrap().0.face].id, "x-");
+
+    // An orbit reuses the cap. Flipping shows the other half of the same cut.
+    ui.frame(vec![]);
+    assert_eq!(ui.viewport.section.cap().unwrap().1, serial);
+    ui.viewport.section.state.as_mut().unwrap().flip = true;
+    let surface = &ui.viewport.cache.as_ref().unwrap().surface;
+    let flipped = ui.viewport.section.cut(surface).unwrap();
+    assert_eq!(flipped.normal, -DVec3::X);
+    assert!(flipped.removes(DVec3::new(-1., 0., 0.)));
+
+    // Between two layers of nodes some tetrahedra leave quadrilaterals. Their
+    // diagonals are not element edges.
+    ui.viewport.section.state.as_mut().unwrap().shift(52.375);
+    ui.frame(vec![]);
+    let (cap, next) = ui.viewport.section.cap().unwrap();
+    assert_ne!(next, serial);
+    let drawn = cap.vertices(DVec3::new(50., 5., 5.));
+    assert!(drawn.iter().all(|v| (v.position[0] - 2.375).abs() < 1e-4));
+    let halves = cap.triangles.iter().filter(|t| t.joined).count();
+    assert!(halves > 0);
+    let diagonals = drawn.iter().filter(|v| v.neighbor[3] == 0).count();
+    assert_eq!(diagonals, 2 * halves);
+}
+
+#[test]
+fn dragging_the_handle_moves_the_plane_without_orbiting_or_selecting() {
+    let mut ui = Harness::new(include_str!("../../../../../examples/bar.json"));
+    ui.viewport.set_section(true);
+    for _ in 0..4 {
+        ui.frame(vec![]);
+    }
+    let start = ui.viewport.section.state.as_ref().unwrap().at;
+    let output = ui.frame(vec![]);
+    let accent = theme::LIGHT.accent;
+    let handle = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Circle(c) if c.fill == accent => Some(c.center),
+            _ => None,
+        })
+        .unwrap();
+    let eye = ui.viewport.camera.eye();
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    ui.frame(vec![Event::PointerMoved(handle), button(handle, true)]);
+    let up = handle - vec2(0., 12.);
+    ui.frame(vec![Event::PointerMoved(up)]);
+    ui.frame(vec![button(up, false)]);
+    assert!(ui.click.is_none());
+    assert_eq!(ui.viewport.camera.eye(), eye);
+    assert!(ui.viewport.section.state.as_ref().unwrap().at > start);
+
+    // A cut held back on a large mesh resumes as soon as the button is up,
+    // even when the handle is hidden because the view faces the plane.
+    let state = ui.viewport.section.state.as_mut().unwrap();
+    state.shift(4.);
+    state.waiting = true;
+    ui.viewport.camera.snap(crate::viewport::camera::View::Top);
+    ui.frame(vec![]);
+    assert!(ui.viewport.section.cap().is_some());
 }
 
 #[test]
@@ -241,17 +361,15 @@ fn large_cut_replays_without_gaps_and_keeps_a_bounded_pick_buffer() {
         mesh: &mesh,
         solution: None,
         study: &study,
+        marked: &study,
         generation: 1,
         selected: None,
-        field: Field::Solid,
-        warp: 0.,
-        wireframe: false,
-        outline: false,
-        markers: false,
+        auto_warp: 0.,
     };
     let view = Display::new(&Context::default(), &scene, &[], Axis::Z, 8.25).unwrap();
     assert_eq!(view.section.triangle_count, 8 * 199 * 199);
     assert!(view.samples.owners.len() <= 1024 * 1024);
     assert!(!view.samples.owners.contains(&EMPTY));
+    assert_eq!(view.cap.triangles.len(), view.section.triangle_count);
     assert!((view.section.area_mm2 - 120. * 24.).abs() < 1e-9);
 }
