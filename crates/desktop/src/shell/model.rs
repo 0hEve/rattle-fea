@@ -6,7 +6,7 @@ use rattle_core::{Constraint, Geometry, Load, Mesh, MeshSettings, Solution, Stud
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Support(Constraint),
     Load(Load),
@@ -20,23 +20,30 @@ impl Entry {
             Self::Load(Load::Gravity { .. }) => None,
         }
     }
-
-    pub fn title(&self) -> &'static str {
-        match self {
-            Self::Support(_) => "Support",
-            Self::Load(Load::Force { .. }) => "Total force",
-            Self::Load(Load::Pressure { .. }) => "Pressure",
-            Self::Load(Load::Gravity { .. }) => "Gravity",
-        }
-    }
 }
 
+#[derive(Clone)]
 pub struct Edit {
     pub entry: Entry,
     pub index: Option<usize>,
+    /// The entry as first shown. A new one without input is not worth keeping.
+    start: Entry,
 }
 
 impl Edit {
+    pub fn new(entry: Entry, index: Option<usize>) -> Self {
+        Self {
+            start: entry.clone(),
+            entry,
+            index,
+        }
+    }
+
+    /// Whether closing the editor would lose anything the user entered.
+    pub fn touched(&self) -> bool {
+        self.entry != self.start
+    }
+
     pub fn changed(&self, study: &Study) -> bool {
         let Some(i) = self.index else { return true };
         match &self.entry {
@@ -110,6 +117,8 @@ pub enum Change {
     Meshed,
     Solved,
 }
+
+pub const INPUTS_CHANGED: &str = "Inputs changed. Solve to update results.";
 
 pub struct Document {
     pub study: Study,
@@ -252,7 +261,7 @@ impl Document {
         self.keep_open_study();
         self.dirty = true;
         self.error = self.check_assignments().err().map(|e| format!("{e:#}"));
-        self.notice = "Inputs changed. Solve to update results.".into();
+        self.notice = INPUTS_CHANGED.into();
         self.clear_solution();
         // Suppress even a completion already queued before this edit.
         if let Some(job) = &self.job {

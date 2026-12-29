@@ -1,14 +1,11 @@
 use std::collections::HashMap;
 
-use eframe::egui::{vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Vec2};
+use eframe::egui::{vec2, Align2, Color32, Painter, Pos2, Rect, Shape, Vec2};
 use glam::DVec3;
 use rattle_core::{Face, Load, Mesh};
 
-use super::{camera::Camera, Scene, Surface};
-
-const SUPPORT: Color32 = Color32::from_rgb(0, 130, 103);
-const LOAD: Color32 = Color32::from_rgb(219, 78, 35);
-const GRAVITY: Color32 = Color32::from_rgb(112, 82, 176);
+use super::{camera::Camera, field::number, surface::Cut, Scene, Surface};
+use crate::theme::{self, bold, Palette, SMALL};
 
 struct Sample {
     base: DVec3,
@@ -17,6 +14,16 @@ struct Sample {
 }
 
 type Edge = Option<(usize, bool)>;
+
+/// Where the part is drawn and what is left of it.
+pub(super) struct Placement {
+    pub rect: Rect,
+    /// The part of `rect` that no panel covers.
+    pub free: Rect,
+    pub gravity: Pos2,
+    pub warp: f64,
+    pub cut: Option<Cut>,
+}
 
 /// Loads and constraints can change without invalidating the mesh or solution.
 /// Cache just the representative surface points.
@@ -63,61 +70,103 @@ impl Anchors {
     pub fn paint(
         &mut self,
         p: &Painter,
-        rect: Rect,
+        place: &Placement,
         camera: &Camera,
         surface: &Surface,
         scene: &Scene<'_>,
-        warp: f64,
     ) {
-        let eye = camera.rotation.conjugate() * DVec3::Z;
+        let &Placement {
+            rect,
+            free,
+            gravity,
+            warp,
+            cut,
+        } = place;
+        let c = theme::palette(&p.ctx().style().visuals);
+        let eye = camera.eye();
         let project = |s: &Sample| camera.project(rect, s.base + s.motion * warp);
-        for c in &scene.study.constraints {
-            if !c.lock.iter().any(|&v| v) {
+        // A mark on removed material would float in the air.
+        let kept = |s: &&Sample| !cut.is_some_and(|cut| cut.removes(s.base));
+        for constraint in &scene.marked.constraints {
+            if !constraint.lock.iter().any(|&v| v) {
                 continue;
             }
             let mut shown = Vec::new();
-            for s in self.face(scene.mesh, surface, &c.face, eye) {
+            for s in self
+                .face(scene.mesh, surface, &constraint.face, eye)
+                .iter()
+                .filter(kept)
+            {
                 let pos = project(s);
                 if spaced(&mut shown, pos) {
-                    support(p, pos, camera.rotation * s.normal, c.lock);
+                    support(p, c, pos, camera.rotation() * s.normal, constraint.lock);
                 }
             }
         }
-        for load in &scene.study.loads {
+        for load in &scene.marked.loads {
             match load {
                 Load::Force { face, total_n } => {
                     let force = DVec3::from_array(*total_n);
-                    if let Some(s) = self.face(scene.mesh, surface, face, eye).first() {
-                        arrow(
+                    let mut samples = self.face(scene.mesh, surface, face, eye).iter();
+                    if let Some(s) = samples.find(kept) {
+                        let arrow = Arrow {
+                            direction: camera.rotation() * force.normalize_or_zero(),
+                            inward: force.dot(s.normal) < 0.,
+                            length: 46.,
+                            color: c.load,
+                        };
+                        let tail = arrow.paint(p, c, project(s));
+                        label(
                             p,
-                            project(s),
-                            camera.rotation * force.normalize_or_zero(),
-                            force.dot(s.normal) < 0.,
-                            43.,
-                            LOAD,
+                            c,
+                            free,
+                            tail,
+                            &format!("{} N", number(force.length())),
+                            c.load,
                         );
                     }
                 }
                 Load::Pressure { face, mpa } if *mpa != 0.0 => {
                     let mut shown = Vec::new();
-                    for s in self.face(scene.mesh, surface, face, eye) {
+                    for (i, s) in self.face(scene.mesh, surface, face, eye).iter().enumerate() {
                         let pos = project(s);
                         if spaced(&mut shown, pos) {
-                            let direction = -mpa.signum() * s.normal;
-                            arrow(p, pos, camera.rotation * direction, *mpa > 0., 29., LOAD);
+                            let arrow = Arrow {
+                                direction: camera.rotation() * (-mpa.signum() * s.normal),
+                                inward: *mpa > 0.,
+                                length: 29.,
+                                color: c.load,
+                            };
+                            let tail = arrow.paint(p, c, pos);
+                            if i == 0 {
+                                label(
+                                    p,
+                                    c,
+                                    free,
+                                    tail,
+                                    &format!("{} MPa", number(mpa.abs())),
+                                    c.load,
+                                );
+                            }
                         }
                     }
                 }
                 Load::Gravity { acceleration_m_s2 } => {
-                    let dir = DVec3::from_array(*acceleration_m_s2).normalize_or_zero();
-                    let origin = rect.right_top() + vec2(-67., 165.);
-                    arrow(p, origin, camera.rotation * dir, false, 29., GRAVITY);
+                    let value = DVec3::from_array(*acceleration_m_s2);
+                    let arrow = Arrow {
+                        direction: camera.rotation() * value.normalize_or_zero(),
+                        inward: false,
+                        length: 29.,
+                        color: c.gravity,
+                    };
+                    arrow.paint(p, c, gravity);
+                    let text = format!("{} m/s²", number(value.length()));
                     p.text(
-                        origin - vec2(10., 0.),
+                        gravity - vec2(9., 0.),
                         Align2::RIGHT_CENTER,
-                        "g",
-                        FontId::proportional(14.),
-                        GRAVITY,
+                        text,
+                        bold(SMALL),
+                        c.gravity,
                     );
                 }
                 _ => {}
@@ -199,7 +248,7 @@ fn closest_point(point: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
     best
 }
 
-fn support(p: &Painter, tip: Pos2, normal: DVec3, lock: [bool; 3]) {
+fn support(p: &Painter, c: &Palette, tip: Pos2, normal: DVec3, lock: [bool; 3]) {
     let projected = vec2(normal.x as f32, -normal.y as f32);
     let axis = if projected.length() < 0.1 {
         Vec2::DOWN
@@ -209,61 +258,95 @@ fn support(p: &Painter, tip: Pos2, normal: DVec3, lock: [bool; 3]) {
     let side = axis.rot90();
     let base = tip + axis * 11.;
     let fixed = lock == [true; 3];
-    let fill = if fixed { SUPPORT } else { Color32::WHITE };
+    let fill = if fixed { c.support } else { c.panel };
     let corners = vec![tip, base - side * 6.5, base + side * 6.5];
     p.add(Shape::convex_polygon(
         corners.clone(),
         fill,
-        (3., Color32::WHITE),
+        (3., c.canvas[1]),
     ));
-    p.add(Shape::convex_polygon(corners, fill, (1.3, SUPPORT)));
+    p.add(Shape::convex_polygon(corners, fill, (1.3, c.support)));
     let plate = base + axis * 3.5;
-    p.line_segment([plate - side * 8., plate + side * 8.], (1.8, SUPPORT));
+    p.line_segment([plate - side * 8., plate + side * 8.], (1.8, c.support));
     if fixed {
         for n in [-5., 0., 5.] {
             let start = plate + side * n;
-            p.line_segment([start, start + axis * 3.5 - side * 2.], (1.3, SUPPORT));
+            p.line_segment([start, start + axis * 3.5 - side * 2.], (1.3, c.support));
         }
     }
 }
 
-fn arrow(p: &Painter, anchor: Pos2, direction: DVec3, inward: bool, length: f32, color: Color32) {
-    if direction == DVec3::ZERO {
-        return;
-    }
-    let projected = vec2(direction.x as f32, -direction.y as f32);
-    if projected.length() < 0.12 {
-        // A dot points toward the viewer, a cross points away.
-        p.circle(anchor, 7., Color32::WHITE, (2., color));
-        if direction.z > 0. {
-            p.circle_filled(anchor, 3., color);
-        } else {
-            for dx in [-3., 3.] {
-                let d = vec2(dx, 3.);
-                p.line_segment([anchor - d, anchor + d], (1.9, color));
-            }
+struct Arrow {
+    /// Unit direction in view space.
+    direction: DVec3,
+    inward: bool,
+    length: f32,
+    color: Color32,
+}
+
+impl Arrow {
+    /// Paint at an anchor on the surface and return a point clear of the shaft
+    /// for the magnitude.
+    fn paint(&self, p: &Painter, c: &Palette, anchor: Pos2) -> Pos2 {
+        let color = self.color;
+        let halo = c.canvas[1];
+        if self.direction == DVec3::ZERO {
+            return anchor;
         }
-        return;
+        let projected = vec2(self.direction.x as f32, -self.direction.y as f32);
+        if projected.length() < 0.12 {
+            // A dot points toward the viewer, a cross points away.
+            p.circle(anchor, 7., halo, (2., color));
+            if self.direction.z > 0. {
+                p.circle_filled(anchor, 3., color);
+            } else {
+                for dx in [-3., 3.] {
+                    let d = vec2(dx, 3.);
+                    p.line_segment([anchor - d, anchor + d], (1.9, color));
+                }
+            }
+            return anchor - vec2(0., 19.);
+        }
+        let axis = projected.normalized();
+        let side = axis.rot90();
+        let start = if self.inward {
+            anchor - axis * self.length
+        } else {
+            anchor
+        };
+        let end = start + axis * self.length;
+        let wing = end - axis * 11.;
+        p.line_segment([start, wing], (5.5, halo));
+        p.line_segment([start, wing], (3., color));
+        p.add(Shape::convex_polygon(
+            vec![end, wing + side * 5.5, wing - side * 5.5],
+            color,
+            (1., halo),
+        ));
+        if !self.inward {
+            p.circle(start, 3.2, color, (1., halo));
+        }
+        if self.inward {
+            start - axis * 12.
+        } else {
+            end + axis * 12.
+        }
     }
-    let axis = projected.normalized();
-    let side = axis.rot90();
-    let start = if inward {
-        anchor - axis * length
-    } else {
-        anchor
-    };
-    let end = start + axis * length;
-    let wing = end - axis * 10.;
-    p.line_segment([start, wing], (5., Color32::WHITE));
-    p.line_segment([start, wing], (2.8, color));
-    p.add(Shape::convex_polygon(
-        vec![end, wing + side * 5., wing - side * 5.],
-        color,
-        (1., Color32::WHITE),
-    ));
-    if !inward {
-        p.circle(start, 3.2, color, (1., Color32::WHITE));
+}
+
+fn label(p: &Painter, c: &Palette, free: Rect, at: Pos2, text: &str, color: Color32) {
+    let text = p.layout_no_wrap(text.into(), bold(SMALL), color);
+    let mut pill = Rect::from_center_size(at, text.size() + vec2(8., 2.));
+    if free.contains(at) {
+        // Slide clear of the panels while the arrow itself is in view.
+        let x = pill.center().x.clamp(
+            free.left() + pill.width() / 2.,
+            (free.right() - pill.width() / 2.).max(free.left() + pill.width() / 2.),
+        );
+        pill.set_center(Pos2::new(x, at.y));
     }
+    p.rect_filled(pill, 4., c.panel.gamma_multiply(0.86));
+    p.galley(pill.center() - text.size() / 2., text, color);
 }
 
 #[cfg(test)]

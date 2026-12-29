@@ -21,9 +21,10 @@ cargo run --locked -p rattle-desktop -- examples/plate.json \
 ```
 
 The default field is `--field von-mises` (MPa). Displacement shows magnitude
-in mm. `--no-outline` hides the undeformed reference. These options only
-change the initial view. The PNG includes the actual Glow surface, legend,
-model tree and Results panel with the convergence plot. eframe reads the app
+in mm. `--no-outline` hides the undeformed reference. `--theme light` or
+`--theme dark` fixes the colors, which otherwise follow the system. These
+options only change the initial view. The PNG includes the actual Glow surface,
+color scale, browser and Results panel with the convergence plot. eframe reads the app
 frame at the display's pixel density. Other windows and the OS desktop stay
 outside the image. Snapshot mode ignores pointer and keyboard input.
 

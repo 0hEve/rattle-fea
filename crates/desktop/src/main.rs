@@ -3,8 +3,11 @@
     windows_subsystem = "windows"
 )]
 
+mod icons;
 mod shell;
+mod theme;
 mod viewport;
+mod widgets;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, ValueEnum};
@@ -16,6 +19,13 @@ use std::sync::mpsc;
 enum ResultField {
     VonMises,
     Displacement,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Appearance {
+    System,
+    Light,
+    Dark,
 }
 
 /// Open a Rattle static study or the cantilever example.
@@ -39,6 +49,10 @@ struct Args {
     /// Hide the undeformed outline.
     #[arg(long)]
     no_outline: bool,
+
+    /// Colors of the workbench.
+    #[arg(long, value_enum, default_value = "system")]
+    theme: Appearance,
 }
 
 impl Args {
@@ -53,9 +67,8 @@ fn main() -> Result<()> {
     let (done, outcome) = mpsc::channel();
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        depth_buffer: 24,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
+            .with_inner_size([1360.0, 850.0])
             .with_min_inner_size([820.0, 520.0]),
         ..Default::default()
     };

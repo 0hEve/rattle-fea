@@ -19,7 +19,7 @@ pub(super) struct Vertex {
     pub(super) face: u32,
 }
 
-fn pack(n: DVec3, kind: i8) -> [i8; 4] {
+pub(super) fn pack(n: DVec3, kind: i8) -> [i8; 4] {
     let [x, y, z] = (n * 127.0).round().to_array();
     [x as i8, y as i8, z as i8, kind]
 }
@@ -238,7 +238,16 @@ impl Surface {
         vertices
     }
 
-    pub fn pick(&self, mesh: &Mesh, origin: DVec3, dir: DVec3, warp: f64) -> Option<Pick> {
+    /// The nearest triangle along the ray and its distance. A section removes
+    /// everything beyond its plane, measured on the undeformed part.
+    pub fn pick(
+        &self,
+        mesh: &Mesh,
+        origin: DVec3,
+        dir: DVec3,
+        warp: f64,
+        cut: Option<Cut>,
+    ) -> Option<(Pick, f64)> {
         let mut best = f64::INFINITY;
         let mut hit = None;
         let mut index = 0;
@@ -250,8 +259,12 @@ impl Surface {
             index += 1;
             for &id in &self.order[branch.leaves.clone()] {
                 let tri = self.points(id, warp);
-                if let Some(t) = ray_triangle(origin, dir, tri) {
-                    if t < best {
+                if let Some((t, [u, v])) = ray_triangle(origin, dir, tri) {
+                    let removed = cut.is_some_and(|cut| {
+                        let [a, b, c] = self.points(id, 0.0);
+                        cut.removes(a + (b - a) * u + (c - a) * v)
+                    });
+                    if t < best && !removed {
                         let point = origin + dir * t;
                         let distances = tri.map(|p| p.distance_squared(point));
                         let corner = (0..3)
@@ -268,13 +281,30 @@ impl Surface {
                 }
             }
         }
-        hit
+        hit.map(|pick| (pick, best))
+    }
+}
+
+/// A plane in centered model coordinates with its normal on the removed side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Cut {
+    pub normal: DVec3,
+    pub offset: f64,
+}
+
+impl Cut {
+    pub fn removes(self, base: DVec3) -> bool {
+        self.normal.dot(base) > self.offset
     }
 }
 
 // Double-sided Möller–Trumbore. Use a relative parallel test so this works
 // both for tiny CAD details and for models spanning thousands of millimeters.
-fn ray_triangle(origin: DVec3, dir: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64> {
+pub(super) fn ray_triangle(
+    origin: DVec3,
+    dir: DVec3,
+    [a, b, c]: [DVec3; 3],
+) -> Option<(f64, [f64; 2])> {
     let ab = b - a;
     let ac = c - a;
     let p = dir.cross(ac);
@@ -288,7 +318,7 @@ fn ray_triangle(origin: DVec3, dir: DVec3, [a, b, c]: [DVec3; 3]) -> Option<f64>
     let v = dir.dot(q) / det;
     let t = ac.dot(q) / det;
     let eps = 1e-12;
-    (u >= -eps && v >= -eps && u + v <= 1.0 + eps && t >= 0.0).then_some(t)
+    (u >= -eps && v >= -eps && u + v <= 1.0 + eps && t >= 0.0).then_some((t, [u, v]))
 }
 
 #[derive(Clone, Copy)]
@@ -415,8 +445,9 @@ mod tests {
         assert_eq!(surface.triangles.len(), 117_612);
         assert_eq!(surface.vertices(&mesh).len(), 3 * 117_612);
         let hit = surface
-            .pick(&mesh, DVec3::Z * surface.radius, -DVec3::Z, 0.)
-            .unwrap();
+            .pick(&mesh, DVec3::Z * surface.radius, -DVec3::Z, 0., None)
+            .unwrap()
+            .0;
         assert_eq!(mesh.faces[hit.face].id, "z+");
         assert!(mesh.tets[hit.element].contains(&(hit.node as u32)));
     }
@@ -436,8 +467,9 @@ mod tests {
         let vertices = s.vertices(&mesh);
         assert_ne!(vertices[0].position, vertices[1].position);
         let point = DVec3::new(1e9 + 0.8e-4, 0.1e-4, 0.) - s.origin;
-        assert!(s.pick(&mesh, point, DVec3::X, 0.).is_none());
-        let hit = s.pick(&mesh, point + DVec3::Z, -DVec3::Z, 0.).unwrap();
+        assert!(s.pick(&mesh, point, DVec3::X, 0., None).is_none());
+        let ray = point + DVec3::Z;
+        let (hit, _) = s.pick(&mesh, ray, -DVec3::Z, 0., None).unwrap();
         assert_eq!((hit.face, hit.node, hit.element), (3, 1, 8));
     }
 
@@ -458,13 +490,21 @@ mod tests {
         motion[0..3].fill([0., 0., 10.]);
         let s = Surface::new(&mesh, &motion);
         let origin = DVec3::new(8., 1., 40.) - s.origin;
-        let a = s.pick(&mesh, origin, -DVec3::Z, 0.).unwrap();
+        let (a, near) = s.pick(&mesh, origin, -DVec3::Z, 0., None).unwrap();
+        // Cutting away the top layers exposes the first one below the plane.
+        let cut = Cut {
+            normal: DVec3::Z,
+            offset: 16.5 - s.origin.z,
+        };
+        let (c, far) = s.pick(&mesh, origin, -DVec3::Z, 0., Some(cut)).unwrap();
+        assert_eq!((c.face, c.element), (16, 86));
+        assert!((far - near - 3.).abs() < 1e-9);
         assert_eq!((a.face, a.node, a.element), (19, 58, 89));
-        let b = s.pick(&mesh, origin, -DVec3::Z, 3.).unwrap();
+        let (b, _) = s.pick(&mesh, origin, -DVec3::Z, 3., None).unwrap();
         assert_eq!((b.face, b.node, b.element), (0, 1, 70));
-        assert!(s.pick(&mesh, origin, DVec3::Z, 0.).is_none());
+        assert!(s.pick(&mesh, origin, DVec3::Z, 0., None).is_none());
         assert!(s
-            .pick(&mesh, origin + DVec3::Y * 2., -DVec3::Z, 0.)
+            .pick(&mesh, origin + DVec3::Y * 2., -DVec3::Z, 0., None)
             .is_none());
     }
 

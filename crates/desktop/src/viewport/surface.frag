@@ -1,3 +1,4 @@
+in vec3 v_base;
 in vec3 v_eye;
 in vec3 v_normal;
 in vec3 v_edge;
@@ -8,6 +9,9 @@ flat in int v_highlight;
 uniform bool outline;
 uniform bool wireframe;
 uniform bool results;
+uniform bool cap;
+uniform vec4 cut;
+uniform vec3 ghost;
 uniform float pixels;
 uniform float radius;
 uniform float warp;
@@ -22,12 +26,13 @@ float line(float d, float half_width) {
     return 1.0 - smoothstep(half_width * pixels - 0.6, half_width * pixels + 0.6, d);
 }
 
+const vec3 light = vec3(-0.405, 0.774, 0.486);
+
 vec3 metal(vec3 n) {
-    vec3 light = normalize(vec3(-0.45, 0.86, 0.54));
-    float sky = 0.4 + 0.42 * dot(n, light) + 0.1 * n.z + 0.065 * (v_eye.y / radius);
+    float sky = 0.42 + 0.42 * dot(n, light) + 0.1 * n.z + 0.05 * (v_eye.y / radius);
     float gloss = pow(max(0.0, dot(n, normalize(light + vec3(0, 0, 1)))), 28.0);
-    vec3 steel = mix(vec3(0.235, 0.332, 0.468), vec3(0.912, 0.963, 1.0), clamp(sky, 0.0, 1.0));
-    return steel + 0.15 * gloss;
+    vec3 steel = mix(vec3(0.31, 0.33, 0.36), vec3(0.93, 0.94, 0.95), clamp(sky, 0.0, 1.0));
+    return steel + 0.1 * gloss;
 }
 
 vec3 contour(float t) {
@@ -54,19 +59,47 @@ void main() {
         vec3 end = vec3(length(p - to_screen[0]), length(p - to_screen[1]), length(p));
         feature = min(feature, nearest(mix(vec3(1e6), end * 0.74, sharp)));
     }
+    vec3 face_normal = normalize(cross(dFdx(v_eye), dFdy(v_eye)));
+    // Signed distance to the section plane in the undeformed part.
+    float beyond = dot(v_base, cut.xyz) - cut.w;
+    float rim = -beyond / max(fwidth(beyond), 1e-20);
+    if (!cap && beyond > 0.0) {
+        discard;
+    }
+    bool sectioned = !cap && dot(cut.xyz, cut.xyz) > 0.5;
     if (outline) {
-        float alpha = 0.72 * line(feature, 0.78);
-        color = vec4(vec3(0.36, 0.41, 0.47) * alpha, alpha);
+        float alpha = 0.8 * line(feature, 0.72);
+        color = vec4(ghost * alpha, alpha);
         return;
     }
 
-    vec3 face_normal = normalize(cross(dFdx(v_eye), dFdy(v_eye)));
+    vec3 ink = vec3(0.11, 0.125, 0.15);
+    if (cap) {
+        // Section lining on a bare part, the field itself once solved.
+        vec3 fill = vec3(0.93, 0.945, 0.965);
+        if (results) {
+            fill = contour(v_scalar);
+        } else if (!wireframe) {
+            float stripe = mod(gl_FragCoord.x + gl_FragCoord.y, 9.0 * pixels);
+            float mark = line(min(stripe, 9.0 * pixels - stripe) * 0.7071, 0.45);
+            fill = mix(fill, vec3(0.11, 0.34, 0.78), 0.6 * mark);
+        }
+        if (wireframe) {
+            float density = smoothstep(0.5, 3.5, d.x + d.y + d.z);
+            fill = mix(fill, ink, 0.55 * density * line(feature, 0.32));
+        }
+        color = vec4(fill, 1.0);
+        return;
+    }
+
     vec3 n = warp == 0.0 && dot(v_normal, v_normal) > 0.001 ? normalize(v_normal) : face_normal;
-    vec3 fill = results ? contour(v_scalar) : metal(n);
-    vec3 ink = vec3(0.105, 0.18, 0.27);
+    // Light a field just enough to read the shape. Hue still matches the scale.
+    vec3 fill = results
+        ? contour(v_scalar) * min(1.0, 0.8 + 0.28 * max(0.0, 0.35 + 0.65 * dot(n, light)))
+        : metal(n);
     if (v_highlight != 0 && !results) {
-        vec3 accent = v_highlight == 2 ? vec3(0.145, 0.55, 0.98) : vec3(0.44, 0.76, 1.0);
-        fill = mix(fill, accent, v_highlight == 2 ? 0.59 : 0.36);
+        vec3 accent = v_highlight == 2 ? vec3(0.145, 0.5, 0.98) : vec3(0.44, 0.72, 1.0);
+        fill = mix(fill, accent, v_highlight == 2 ? 0.55 : 0.3);
     }
     if (wireframe) {
         // Fade subpixel wire lines as neighboring edges merge.
@@ -74,11 +107,21 @@ void main() {
         fill = mix(fill, ink, 0.5 * density * line(nearest(d), 0.32));
     }
     if (v_highlight != 0) {
-        ink = v_highlight == 2 ? vec3(0.03, 0.32, 0.83) : vec3(0.04, 0.54, 0.92);
-        fill = mix(fill, vec3(1.0), line(feature, 1.52) * 0.72);
-        fill = mix(fill, ink, line(feature, 1.03));
+        // No single hue stands clear of every field color. A dark core with
+        // a white halo does.
+        vec3 core = results ? vec3(0.03, 0.04, 0.06) : vec3(0.03, 0.3, 0.8);
+        if (v_highlight == 1 && !results) {
+            core = vec3(0.04, 0.5, 0.92);
+        }
+        if (results) {
+            fill = mix(fill, vec3(1.0), line(feature, v_highlight == 2 ? 1.8 : 1.4) * 0.85);
+        }
+        fill = mix(fill, core, line(feature, v_highlight == 2 ? 1.1 : 0.8));
     } else {
-        fill = mix(fill, ink, (results ? 0.47 : 0.67) * line(feature, 0.58));
+        fill = mix(fill, ink, (results ? 0.5 : 0.72) * line(feature, 0.58));
+    }
+    if (sectioned) {
+        fill = mix(fill, ink, 0.85 * line(rim, 1.1));
     }
     color = vec4(fill, 1.0);
 }

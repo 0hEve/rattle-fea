@@ -1,5 +1,5 @@
 use super::*;
-use crate::viewport::Pick;
+use crate::viewport::{Field, Pick};
 use std::time::Instant;
 
 mod cancellation;
@@ -114,10 +114,7 @@ fn inputs_changed_during_work_cannot_install_stale_output() {
 #[test]
 fn edits_use_stable_face_ids_and_do_not_mutate_before_apply() {
     let mut study = Study::default();
-    let mut edit = Edit {
-        entry: Entry::Load(study.loads[0].clone()),
-        index: Some(0),
-    };
+    let mut edit = Edit::new(Entry::Load(study.loads[0].clone()), Some(0));
     assert!(!edit.changed(&study));
     *edit.entry.face_mut().unwrap() = "z+".into();
     assert!(edit.changed(&study));
@@ -128,17 +125,9 @@ fn edits_use_stable_face_ids_and_do_not_mutate_before_apply() {
         face: "z-".into(),
         lock: [false, false, true],
     };
-    Edit {
-        entry: Entry::Support(c.clone()),
-        index: None,
-    }
-    .commit(&mut study, false);
+    Edit::new(Entry::Support(c.clone()), None).commit(&mut study, false);
     assert_eq!(study.constraints[1], c);
-    Edit {
-        entry: Entry::Support(c),
-        index: Some(1),
-    }
-    .commit(&mut study, true);
+    Edit::new(Entry::Support(c), Some(1)).commit(&mut study, true);
     assert_eq!(study.constraints, Study::default().constraints);
 }
 
@@ -155,12 +144,12 @@ fn stale_checks_survive_value_edits_until_the_last_assignment_is_removed() {
     });
     study.capture_face_checks(&mesh).unwrap();
     study.face_checks[1].area_mm2 *= 2.;
-    let edit = |index| Edit {
-        entry: Entry::Load(Load::Pressure {
+    let edit = |index| {
+        let load = Load::Pressure {
             face: "x+".into(),
             mpa: 2.,
-        }),
-        index,
+        };
+        Edit::new(Entry::Load(load), index)
     };
     edit(Some(1)).commit(&mut study, false);
     assert!(study.verify_face_checks(&mesh).is_err());
@@ -228,6 +217,17 @@ impl UiTest {
             .collect()
     }
 
+    /// The topmost layer holds panels, menus and dialogs.
+    fn click_last(&mut self, text: &str) {
+        let n = self
+            .visible_text()
+            .iter()
+            .filter(|label| *label == text)
+            .count();
+        let pos = self.text_pos(text, n - 1);
+        self.click_pos(pos);
+    }
+
     fn click_n(&mut self, text: &str, occurrence: usize) {
         let pos = self.text_pos(text, occurrence);
         self.click_pos(pos);
@@ -277,7 +277,9 @@ fn filter_a_face_then_add_and_remove_pressure_in_the_inspector() {
     assert!(
         matches!(&ui.app.doc.study.loads[1], Load::Pressure { face,mpa } if face=="z+" && *mpa==1.0)
     );
-    ui.click_n("Pressure", 1); // The model tree entry, after the toolbar command.
+    assert_eq!(ui.app.tab, Tab::Closed);
+    assert!(ui.app.doc.selected.is_none());
+    ui.click("Pressure 1 MPa"); // Its row in the browser.
     assert_eq!(ui.app.edit.as_ref().unwrap().index, Some(1));
     ui.click("Delete");
     assert_eq!(ui.app.doc.study.loads, Study::default().loads);
@@ -286,7 +288,7 @@ fn filter_a_face_then_add_and_remove_pressure_in_the_inspector() {
 #[test]
 fn create_a_blank_block_and_assign_partial_support_and_gravity() {
     let mut ui = UiTest::new();
-    ui.click("New block");
+    ui.click("Block");
     ui.click("Create and mesh");
     finish(&mut ui.app.doc).unwrap();
     assert!(ui.app.doc.dirty);
@@ -295,7 +297,7 @@ fn create_a_blank_block_and_assign_partial_support_and_gravity() {
     ui.click("Support");
     ui.click("Choose face");
     ui.click("x-    ");
-    ui.click("Y");
+    ui.click_last("Y"); // The checkbox, not the axis on the view cube.
     ui.click("Add");
     assert_eq!(
         ui.app.doc.study.constraints,
@@ -312,7 +314,7 @@ fn create_a_blank_block_and_assign_partial_support_and_gravity() {
             acceleration_m_s2: [0.0, 0.0, -9.80665]
         }]
     );
-    ui.click("New block");
+    ui.click("Block");
     ui.click("Cancel");
     assert!(ui.app.dialog.is_none());
     assert_eq!(ui.app.doc.study.loads.len(), 1);
@@ -360,7 +362,7 @@ fn cantilever_solves_on_startup_then_input_edit_removes_results_and_plot() {
     assert!(points
         .windows(2)
         .all(|p| p[0].iteration < p[1].iteration && p[0].elapsed <= p[1].elapsed));
-    assert!(app.display.warp > 1.0 && app.display.warp.is_finite());
+    assert!(app.display.view.warp > 1.0 && app.display.view.warp.is_finite());
     assert!((summary.reaction_n[2] - 500.0).abs() < 1e-4);
     let generation = app.doc.generation;
     let mesh = app.doc.meshed.as_ref().unwrap().mesh.clone();
@@ -413,20 +415,20 @@ fn solved_field_and_component_selection_keep_the_same_solution() {
     finish(&mut ui.app.doc).unwrap();
     let generation = ui.app.doc.generation;
     ui.click("Max displacement");
-    assert_eq!(ui.app.display.field, Field::Displacement);
-    ui.click("Displacement · mm");
-    ui.click("ZX stress");
-    assert_eq!(ui.app.display.field, Field::Szx);
+    assert_eq!(ui.app.display.view.field, Field::Displacement);
+    ui.click("Displacement");
+    ui.click("Shear stress ZX");
+    assert_eq!(ui.app.display.view.field, Field::Szx);
     assert_eq!(ui.app.doc.generation, generation);
     ui.screen = vec2(820., 520.);
     ui.click("Peak von Mises");
-    assert_eq!(ui.app.display.field, Field::VonMises);
-    ui.click("von Mises · MPa");
-    ui.click("Max principal · MPa");
-    assert_eq!(ui.app.display.field, Field::PrincipalMax);
-    ui.click("Max principal · MPa");
-    ui.click("Min principal · MPa");
-    assert_eq!(ui.app.display.field, Field::PrincipalMin);
+    assert_eq!(ui.app.display.view.field, Field::VonMises);
+    ui.click("von Mises stress");
+    ui.click("Max principal stress");
+    assert_eq!(ui.app.display.view.field, Field::PrincipalMax);
+    ui.click("Max principal stress");
+    ui.click("Min principal stress");
+    assert_eq!(ui.app.display.view.field, Field::PrincipalMin);
     assert!(ui.visible_text().iter().any(|label| label == "Iteration"));
     assert_eq!(ui.app.doc.generation, generation);
 }
@@ -440,7 +442,7 @@ fn peak_restraint_cue_leaves_warnings_and_field_selection_available() {
     assert!(!ui
         .visible_text()
         .iter()
-        .any(|s| s.ends_with("/4 restrained")));
+        .any(|s| s.starts_with("At a support")));
 
     ui.app.doc.study.loads = vec![Load::Force {
         face: "x+".into(),
@@ -451,10 +453,12 @@ fn peak_restraint_cue_leaves_warnings_and_field_selection_available() {
     ui.click("Solve");
     finish(&mut ui.app.doc).unwrap();
     let labels = ui.visible_text();
-    assert!(labels.iter().any(|s| s == "1/4 restrained"));
+    assert!(labels
+        .iter()
+        .any(|s| s == "At a support, 1 of 4 corners held"));
     assert!(labels.iter().any(|s| s == "Review warnings (1)"));
     ui.click("Max displacement");
-    let cue = ui.text_pos("1/4 restrained", 0);
+    let cue = ui.text_pos("At a support", 0);
     ui.frame(vec![Event::PointerMoved(cue)]);
     ui.time += 1.0;
     assert!(ui
@@ -462,13 +466,13 @@ fn peak_restraint_cue_leaves_warnings_and_field_selection_available() {
         .iter()
         .any(|s| s.contains("Refine the mesh")));
     ui.click_pos(cue);
-    assert_eq!(ui.app.display.field, Field::VonMises);
+    assert_eq!(ui.app.display.view.field, Field::VonMises);
     ui.click("Review warnings");
     assert_eq!(ui.app.tab, Tab::Diagnostics);
 }
 
 #[test]
-fn expanded_results_show_the_solved_yield_ratio_and_moments_about_node_zero() {
+fn results_show_the_share_of_yield_and_moments_about_node_zero() {
     let mut ui = UiTest::new();
     ui.screen = vec2(820., 1200.);
     // Translate the cantilever so a hard-coded zero origin would be visible.
@@ -481,29 +485,143 @@ fn expanded_results_show_the_solved_yield_ratio_and_moments_about_node_zero() {
     }
     ui.click("Solve");
     finish(&mut ui.app.doc).unwrap();
-    let initial = ui.visible_text();
-    assert!(initial.iter().any(|s| s == "Force balance · N"));
-    assert!(!initial.iter().any(|s| s == "Moment balance · N·mm"));
-    ui.click("Yield and moment balance");
-    let expanded = ui.visible_text();
-    let summary = &ui.app.doc.solution.as_ref().unwrap().summary;
-    for label in [
-        "Yield ratio",
-        "Moment balance · N·mm",
-        "Origin XYZ · mm",
-        "10, -15, 30",
-        "-6000",
-        "60000",
-        "-60000",
-    ] {
-        assert!(expanded.iter().any(|s| s == label), "missing {label}");
+    let forces = ui.visible_text();
+    for label in ["-500", "500", "Moment, N·mm"] {
+        assert!(forces.iter().any(|s| s == label), "missing {label}");
     }
-    assert!(expanded.contains(&number(summary.yield_ratio.unwrap())));
+    assert!(!forces.iter().any(|s| s == "10, -15, 30 mm"));
+    ui.click("Moment, N·mm");
+    let moments = ui.visible_text();
+    for label in ["About", "10, -15, 30 mm", "-6000", "60000", "-60000"] {
+        assert!(moments.iter().any(|s| s == label), "missing {label}");
+    }
+    let summary = &ui.app.doc.solution.as_ref().unwrap().summary;
+    let share = format!("{:.0}% of yield", 100. * summary.yield_ratio.unwrap());
+    assert!(moments.contains(&share), "missing {share}");
     ui.app.doc.study.material.yield_mpa = None;
     ui.app.doc.inputs_changed();
     ui.app.solve();
     finish(&mut ui.app.doc).unwrap();
-    assert!(ui.visible_text().iter().any(|s| s == "No reference set"));
+    assert!(!ui.visible_text().iter().any(|s| s.ends_with("of yield")));
+}
+
+#[test]
+fn an_untouched_assignment_gives_way_but_an_entered_one_must_be_settled() {
+    let mut ui = UiTest::new();
+    ui.click("Support");
+    assert!(ui.app.edit.is_some() && !ui.app.has_draft());
+    // Changing your mind costs nothing until something is entered.
+    ui.click("Gravity");
+    assert!(matches!(
+        ui.app.edit.as_ref().unwrap().entry,
+        Entry::Load(Load::Gravity { .. })
+    ));
+    ui.click("Force");
+    ui.app.select_face("x+".into());
+    assert!(ui.app.has_draft());
+    ui.click("Material");
+    assert_eq!(ui.app.tab, Tab::Edit);
+    ui.click("Into the face");
+    ui.click("Reverse");
+    ui.click("Add");
+    let Load::Force { face, total_n } = &ui.app.doc.study.loads[1] else {
+        panic!("missing force");
+    };
+    assert_eq!((face.as_str(), *total_n), ("x+", [500., 0., 0.]));
+    assert_eq!(ui.app.tab, Tab::Closed);
+}
+
+#[test]
+fn commands_toggle_their_panel_and_a_click_beside_the_part_deselects() {
+    let mut ui = UiTest::new();
+    ui.click("Mesh");
+    assert_eq!(ui.app.tab, Tab::Mesh);
+    ui.click("Mesh");
+    assert_eq!(ui.app.tab, Tab::Closed);
+    ui.frame(vec![]);
+    ui.frame(vec![]);
+    ui.click_pos(pos2(620., 430.));
+    assert_eq!(ui.app.tab, Tab::Faces);
+    let face = ui.app.doc.selected.clone().unwrap();
+    assert!(ui.visible_text().contains(&format!("Face {face}")));
+    ui.click_pos(pos2(500., 680.));
+    assert!(ui.app.doc.selected.is_none());
+    assert_eq!(ui.app.tab, Tab::Closed);
+
+    let escape = |ui: &mut UiTest| {
+        ui.frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    };
+    ui.click("Mesh");
+    ui.app.doc.selected = Some("x+".into());
+    escape(&mut ui);
+    assert!(ui.app.doc.selected.is_none());
+    assert_eq!(ui.app.tab, Tab::Mesh);
+    ui.app.settings.size_mm = 3.;
+    escape(&mut ui); // Never drop settings that were not applied.
+    assert_eq!((ui.app.tab, ui.app.settings.size_mm), (Tab::Mesh, 3.));
+    ui.click("Revert");
+    escape(&mut ui);
+    assert_eq!(ui.app.tab, Tab::Closed);
+}
+
+#[test]
+fn a_section_stays_on_while_other_panels_open_and_leaves_from_its_own() {
+    let mut ui = UiTest::new();
+    ui.click("Solve");
+    finish(&mut ui.app.doc).unwrap();
+    ui.click("Section");
+    let labels = ui.visible_text();
+    for label in ["Z = 8 mm", "Force through the cut, N", "Elements cut"] {
+        assert!(labels.iter().any(|s| s == label), "missing {label}");
+    }
+    ui.click("Results");
+    assert!(ui.app.viewport.sectioned());
+    assert!(ui.visible_text().iter().any(|s| s == "Z = 8 mm"));
+    ui.click("Section");
+    assert_eq!(ui.app.tab, Tab::Section);
+    ui.click("Remove");
+    assert!(!ui.app.viewport.sectioned());
+    assert_eq!(ui.app.tab, Tab::Closed);
+    assert!(!ui.visible_text().iter().any(|s| s == "Z = 8 mm"));
+}
+
+#[test]
+fn dropped_files_open_studies_offer_imports_and_reject_the_rest() {
+    let mut ui = UiTest::new();
+    let drop = |ui: &mut UiTest, path: PathBuf| {
+        ui.time += 0.1;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, ui.screen)),
+            time: Some(ui.time),
+            dropped_files: vec![DroppedFile {
+                path: Some(path),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let _ = ui.ctx.run(input, |ctx| ui.app.show(ctx));
+    };
+    let other = ui._dir.path().join("other.JSON");
+    jobs::save_study(&Study::default(), &other).unwrap();
+    drop(&mut ui, other);
+    assert_eq!(ui.app.doc.name, "other");
+    finish(&mut ui.app.doc).unwrap();
+    drop(&mut ui, "part.STEP".into());
+    assert!(matches!(
+        ui.app.dialog,
+        Some(Dialog::Import { stl: false, .. })
+    ));
+    ui.app.dialog = None;
+    drop(&mut ui, "notes.txt".into());
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(ui.app.tab, Tab::Diagnostics);
+    assert_eq!(ui.app.doc.name, "other");
 }
 
 #[test]
@@ -637,7 +755,7 @@ fn import_solve_and_confirm_cad_remesh() {
         assert!(ui.app.doc.solve().is_err());
         assert!(ui.app.save(false).is_err());
         assert_eq!(jobs::read_study(&saved).unwrap(), study);
-        ui.click("Total force");
+        ui.click("Force 1000 N");
         ui.click("Delete");
         ui.app.select_face(study.face_checks[1].id.clone());
         ui.click("Pressure");
@@ -649,7 +767,7 @@ fn import_solve_and_confirm_cad_remesh() {
             .verify_face_checks(ui.app.doc.mesh().unwrap())
             .unwrap();
         assert_eq!(fresh.mesh.split_stl_planes, stl);
-        ui.click("New block");
+        ui.click("Block");
         ui.click("Create and mesh");
         finish(&mut ui.app.doc).unwrap();
         assert!(!ui.app.settings.split_stl_planes);
@@ -663,7 +781,7 @@ fn picking_the_solved_surface_uses_face_id_and_probes_the_current_mesh() {
     let mut ui = UiTest::new();
     ui.click("Solve");
     finish(&mut ui.app.doc).unwrap();
-    ui.app.display.warp = ui.app.auto_scale();
+    ui.app.display.view.warp = ui.app.auto_scale();
     ui.frame(vec![]);
     let output = ui.frame(vec![]);
     assert!(output
@@ -671,7 +789,7 @@ fn picking_the_solved_surface_uses_face_id_and_probes_the_current_mesh() {
         .iter()
         .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == "Iteration")));
     // Inside the center of the cantilever at the initial camera orientation.
-    ui.click_pos(pos2(652.0, 430.0));
+    ui.click_pos(pos2(620.0, 430.0));
     let doc = &ui.app.doc;
     let (node, element) = doc.probe.unwrap();
     let mesh = doc.mesh().unwrap();
@@ -690,12 +808,12 @@ fn picking_the_solved_surface_uses_face_id_and_probes_the_current_mesh() {
         .into_iter()
         .zip(rattle_core::principal_stresses(stress))
     {
-        let pair = [label.to_owned(), number(value)];
+        let pair = [label.to_owned(), format!("{} MPa", number(value))];
         assert!(labels.windows(2).any(|w| w == pair), "missing {pair:?}");
     }
     assert!(labels
         .windows(2)
-        .any(|w| w == ["Stress · MPa", "Strain · mm/mm"]));
+        .any(|w| w == ["Stress, MPa", "Strain, mm/mm"]));
     for (i, axis) in ["XX", "YY", "ZZ", "XY", "YZ", "ZX"].into_iter().enumerate() {
         let row = [axis.to_owned(), number(stress[i]), number(strain[i])];
         assert!(labels.windows(3).any(|w| w == row), "missing {row:?}");

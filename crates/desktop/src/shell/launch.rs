@@ -1,7 +1,8 @@
 //! A requested startup solve reports its outcome to main, even when the window
 //! closes early. Normal interactive opens do not enter this path.
 use super::*;
-use crate::{Args, ResultField};
+use crate::viewport::Field;
+use crate::{Appearance, Args, ResultField};
 use anyhow::{bail, ensure, Context as _};
 use std::io::ErrorKind;
 use std::sync::mpsc::Sender;
@@ -17,6 +18,8 @@ struct Snapshot {
     path: PathBuf,
     file: NamedTempFile,
     deadline: Instant,
+    /// Frames shown since the solve. Panels measure themselves in the first.
+    shown: u8,
     request: Option<UserData>,
 }
 
@@ -33,11 +36,23 @@ impl Desktop {
         }
         let snapshot = args.snapshot.map(Snapshot::stage).transpose()?;
         let mut app = Self::new(ctx, args.study);
-        app.display.field = match args.field {
+        ribbon::set_theme(
+            ctx,
+            match args.theme {
+                Appearance::System => ThemePreference::System,
+                Appearance::Light => ThemePreference::Light,
+                Appearance::Dark => ThemePreference::Dark,
+            },
+        );
+        if snapshot.is_some() {
+            // Capture the settled view, not a frame of a transition.
+            ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        }
+        app.display.view.field = match args.field {
             ResultField::VonMises => Field::VonMises,
             ResultField::Displacement => Field::Displacement,
         };
-        app.display.outline = !args.no_outline;
+        app.display.view.outline = !args.no_outline;
         if solve {
             if let Some(error) = &app.doc.error {
                 bail!("{error}");
@@ -121,6 +136,7 @@ impl Snapshot {
             path,
             file,
             deadline: Instant::now() + Duration::from_secs(600),
+            shown: 0,
             request: None,
         })
     }
@@ -129,7 +145,8 @@ impl Snapshot {
         // Glow paints the next frame, including the 3D callback, before reading
         // it back. Keep the event loop alive until the matching reply arrives.
         let Some(request) = &self.request else {
-            if !ctx.will_discard() {
+            self.shown += 1;
+            if self.shown > 2 && !ctx.will_discard() {
                 let tag = UserData::new(());
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(tag.clone()));
                 self.request = Some(tag);
@@ -223,7 +240,7 @@ mod tests {
         let output = wait_for_jobs(&ctx, &mut app);
         outcome.try_recv().unwrap().unwrap();
         assert_eq!(app.tab, Tab::Results);
-        assert!(app.doc.solution.is_some() && app.display.warp > 1.);
+        assert!(app.doc.solution.is_some() && app.display.view.warp > 1.);
         assert!(!commands(&output)
             .iter()
             .any(|c| matches!(c, ViewportCommand::Close | ViewportCommand::Screenshot(_))));
@@ -251,10 +268,12 @@ mod tests {
             "--no-outline",
         ]);
         let mut app = Desktop::launch(&ctx, args, done).unwrap();
-        let output = wait_for_jobs(&ctx, &mut app);
-        assert_eq!(app.display.field, Field::Displacement);
-        assert!(!app.display.outline);
-        for label in ["Converged", "Nodal  ·  mm", "Iteration"] {
+        assert_eq!(requests(&wait_for_jobs(&ctx, &mut app)), 0);
+        assert_eq!(requests(&frame(&ctx, &mut app)), 0);
+        let output = frame(&ctx, &mut app);
+        assert_eq!(app.display.view.field, Field::Displacement);
+        assert!(!app.display.view.outline);
+        for label in ["Converged", "mm at nodes", "Iteration"] {
             let present = output
                 .shapes
                 .iter()
