@@ -460,9 +460,18 @@ Each changed revision starts from zero displacement and recomputes convergence,
 reactions, stress and warnings with its own inputs. Previous results and retries
 stay pinned to their jobs.
 
-The [96 MiB storage limit](performance.md#repeated-mcp-load-cases) covers the
-matrix and factors, including spare vector capacity. The worker releases
-larger operators and all block-grid operators before recovering stress.
+The default budget is **96 MiB per server**. For repeated loads on a
+[large STEP mesh](performance.md#fine-bracket-with-a-larger-cache), set
+`--operator-cache-mib` to a whole number from 0 to 2048 when launching the
+server. Zero disables retention between solves. To print a client configuration
+with a 2 GiB budget, run
+`./rattle-mcp --root examples --operator-cache-mib 2048 --print-config`.
+The printed arguments include the budget only when you supply it.
+
+The budget covers the matrix and factors, including spare vector capacity.
+It reserves no memory up front. Allow extra RAM for meshes, solve workspace
+and completed results. The worker releases operators that exceed the budget
+and all block-grid operators before recovering stress.
 Starting a new solve for another study replaces the slot. Closing the owner,
 remeshing, changing locks or elastic constants, or clearing the setup discards
 it. Failed and cancelled solves leave it empty. A dry run, rejected edit

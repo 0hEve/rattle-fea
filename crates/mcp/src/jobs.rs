@@ -23,16 +23,15 @@ use crate::{
 const MAX_JOBS: usize = 16;
 const MAX_JOB_NODES: usize = 2 * core::MAX_NODES;
 const MAX_KEYS: usize = 256;
-const MAX_OPERATOR_BYTES: usize = 96 * 1024 * 1024;
 // Even full-width numbers fit well inside the 24 KiB row budget.
 pub const MAX_TRACE_SAMPLES: usize = 128;
 
 type OperatorSlot = Arc<Mutex<Option<PreparedOperator>>>;
 
-#[derive(Default)]
 pub struct Jobs {
     records: VecDeque<Arc<Job>>,
     keys: HashMap<String, Binding>,
+    operator_cache_bytes: usize,
     // Only the most recently started worker may return its setup here.
     operator: OperatorSlot,
 }
@@ -53,6 +52,15 @@ fn input(args: &Value) -> String {
 }
 
 impl Jobs {
+    pub fn new(operator_cache_mib: Option<u16>) -> Self {
+        Self {
+            records: VecDeque::new(),
+            keys: HashMap::new(),
+            operator_cache_bytes: usize::from(operator_cache_mib.unwrap_or(96)) * 1024 * 1024,
+            operator: OperatorSlot::default(),
+        }
+    }
+
     fn lookup(&self, id: &str) -> Result<&Arc<Job>> {
         self.records.iter().find(|job| job.id == id).ok_or_else(|| {
             Failure::new(
@@ -148,7 +156,7 @@ impl Jobs {
             {
                 self.records.pop_front();
             }
-            let job = Job::spawn(snapshot, self.operator.clone())?;
+            let job = Job::spawn(snapshot, self.operator.clone(), self.operator_cache_bytes)?;
             self.records.push_back(job.clone());
             job
         };
@@ -287,7 +295,11 @@ impl Trace {
 }
 
 impl Job {
-    fn spawn(snapshot: Arc<Snapshot>, operator: OperatorSlot) -> Result<Arc<Self>> {
+    fn spawn(
+        snapshot: Arc<Snapshot>,
+        operator: OperatorSlot,
+        operator_cache_bytes: usize,
+    ) -> Result<Arc<Self>> {
         let job = Arc::new(Self {
             id: handle("job"),
             snapshot,
@@ -316,7 +328,7 @@ impl Job {
                 let outcome = std::panic::catch_unwind(|| {
                     input.boundary.as_ref().unwrap().solve(
                         previous,
-                        MAX_OPERATOR_BYTES,
+                        operator_cache_bytes,
                         &worker.cancel,
                         &progress,
                     )
@@ -513,6 +525,13 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_cache_counts_binary_megabytes() {
+        assert_eq!(Jobs::new(None).operator_cache_bytes, 96 * 1024 * 1024);
+        assert_eq!(Jobs::new(Some(0)).operator_cache_bytes, 0);
+        assert_eq!(Jobs::new(Some(2048)).operator_cache_bytes, 2_147_483_648);
+    }
 
     #[test]
     fn long_trace_preserves_samples_across_the_whole_run() {

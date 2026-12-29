@@ -130,11 +130,13 @@ establish design safety.
 ## Repeated MCP load cases
 
 The [paired benchmark](../tools/validation/repeated_loads.py) uses the Python
-standard library and two release builds of the [stdio server](mcp.md).
+standard library to compare two builds or configurations of the [stdio server](mcp.md).
 Each pair starts fresh processes, opens the same STEP study once per server
 and solves the original load. It then applies four different, non-collinear
-force vectors on the original loaded face. It alternates which server goes
-first at each revision and each pair. The solves run sequentially.
+force vectors on the original loaded face. For the three smaller cases it
+alternates which server goes first at each revision and each pair. For
+`bracket-fine` it finishes one server before launching the second, reversing
+the order each pair. The solves run sequentially.
 
 Run from the repository root with [Gmsh](install-gmsh.md) installed. Use
 the same toolchain, Gmsh and thread count for both builds.
@@ -153,14 +155,15 @@ cargo test --release --locked -p rattle-core --lib retained_step_fields -- --ign
 
 The script checks the selected faces against known points on each part.
 It also checks the revision, applied load, true residual, force and moment
-balance. All summary fields except elapsed time must agree exactly for
-each load. It reports each sample and medians as JSON. Wall time covers the
+balance. All summary fields and sampled residuals except elapsed time must agree
+exactly for each load. It reports samples and medians as JSON. Wall time covers the
 `study_edit` and `solve` round trips through completion. The first solve is
 timed separately after opening the mesh. Setup time ends at the first solver
 trace point. Trace queries and resident memory measurements are outside the
 timed calls. The Rust test checks every displacement, support reaction and
 element stress against independent fresh solves on the same mesh. It measures
-the full matrix size even for the case above the server's retention limit.
+the full matrix size even above the default retention limit. Allow several
+GiB of RAM for the fine bracket in that test.
 
 These measurements compare `0869f04` with the same revision plus the
 changes for repeated loads. The machine was an 18-core Apple M5 Pro with 48 GiB,
@@ -184,9 +187,9 @@ median samples in table order were 104.3 → 88.0, 195.7 → 178.6 and
 allocator may keep after freeing work buffers. They cannot establish peak
 memory or show how much storage belongs to the operator.
 
-To isolate the benefit of the operator itself, build a second copy of this
-revision with `MAX_OPERATOR_BYTES` in [jobs.rs](../crates/mcp/src/jobs.rs)
-set to zero. Use it as `--before` with `--runs 8` and the same four workers.
+To isolate the benefit of the operator itself on current builds, use
+`--before target/release/rattle-mcp --before-cache-mib 0 --runs 8` with
+the same four workers. The original comparison used a zero-budget build.
 With both builds using the faster boundary preparation, median edit + solve
 time fell from 57.7 to 43.9 ms for the bracket and from 80.1 to 50.6 ms for
 the 0.45 mm plate. All 32 paired edits per part were faster with retention.
@@ -195,3 +198,51 @@ Repeating the comparison against `0869f04` with `RAYON_NUM_THREADS` unset
 and `--runs 8` gave 85.6 → 68.4 ms for the bracket (32/32 pairs faster)
 and 104.3 → 71.4 ms for the 0.45 mm plate (30/32 pairs faster). Machine
 load varied between runs. Compare times within each paired experiment.
+
+### Fine bracket with a larger cache
+
+Compare the default 96 MiB with 2048 MiB using the same executable. These
+commands select the [Gmsh installation](install-gmsh.md) on macOS. Adjust
+the path for other systems. Run the field comparison separately so file I/O
+between loads cannot affect the timing run.
+
+```sh
+cargo build --release --locked -p rattle-mcp
+mcp=target/release/rattle-mcp
+gmsh="$HOME/Library/Application Support/Rattle FEA/gmsh/bin/gmsh"
+RATTLE_GMSH="$gmsh" python3 tools/validation/repeated_loads.py \
+    --before "$mcp" --after "$mcp" --case bracket-fine --after-cache-mib 2048 --runs 6
+RATTLE_GMSH="$gmsh" python3 tools/validation/repeated_loads.py \
+    --before "$mcp" --after "$mcp" --case bracket-fine --after-cache-mib 2048 --runs 1 --check-fields
+```
+
+The [fine bracket](../examples/bracket/bracket-fine.json) had 927,594 nodes
+and 5,261,936 tetrahedra on Windows 11 with Gmsh 5.0.0. The Rust test above
+measured 1,617,704,384 bytes (1,542.8 MiB) for the matrix and preconditioners.
+Mesh counts and storage can vary across platforms. On this mesh a
+1,536 MiB budget requires rebuilding on every load change. The first
+solve always builds the matrix. Retention keeps it live through stress
+recovery and between solves, in addition to the mesh and completed results.
+
+`--check-fields` writes one temporary binary VTU at a time under `examples`,
+hashes it in 1 MiB chunks and deletes it. Allow 1 GiB of free disk space.
+The SHA-256 digests matched between budgets for all five loads, covering
+mesh coordinates, connectivity, nodal displacements, reactions and element
+stresses.
+
+### Test a budget just below and above the matrix size
+
+On the same Windows machine (Ryzen 9 5950X, Rust 1.100.1, Python 3.11.7,
+eight Rayon workers), the 0.32 mm plate had 122,545 nodes and required
+208,573,168 bytes (198.91 MiB) of operator storage. Run the following in
+PowerShell with Gmsh installed.
+
+```powershell
+$env:RAYON_NUM_THREADS = "8"
+python tools/validation/repeated_loads.py --before target/release/rattle-mcp.exe --case large-plate --before-cache-mib 198 --after-cache-mib 199 --runs 4
+```
+
+In this run all 16 paired edits finished sooner at 199 MiB. Median setup
+time fell from 103.7 to 2.0 ms and median edit plus solve time from 603.6
+to 505.8 ms. First solves took 520.6 and 544.3 ms respectively. The
+machine was shared. These times apply to this plate and load sequence.

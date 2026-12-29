@@ -17,7 +17,7 @@ fn print_config(cwd: &Path, roots: &[&Path]) -> Output {
     command.output().unwrap()
 }
 
-fn check_config(output: Output, roots: &[&Path]) {
+fn check_config(output: Output, roots: &[&Path], budget: Option<&str>) {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let config: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -31,7 +31,11 @@ fn check_config(output: Output, roots: &[&Path]) {
     let args = server["args"].as_array().unwrap();
     let (pairs, remainder) = args.as_chunks::<2>();
     assert!(remainder.is_empty());
-    assert_eq!(pairs.len(), roots.len());
+    assert_eq!(pairs.len(), roots.len() + usize::from(budget.is_some()));
+    if let Some(mib) = budget {
+        assert_eq!(pairs[roots.len()][0], "--operator-cache-mib");
+        assert_eq!(pairs[roots.len()][1], mib);
+    }
     for ([flag, path], root) in pairs.iter().zip(roots) {
         assert_eq!(flag, "--root");
         let path = Path::new(path.as_str().unwrap());
@@ -51,7 +55,7 @@ fn check_config(output: Output, roots: &[&Path]) {
 #[test]
 fn default_root_is_the_directory_where_config_was_printed() {
     let cwd = tempdir().unwrap();
-    check_config(print_config(cwd.path(), &[]), &[cwd.path()]);
+    check_config(print_config(cwd.path(), &[]), &[cwd.path()], None);
     assert_eq!(fs::read_dir(cwd.path()).unwrap().count(), 0);
 }
 
@@ -69,7 +73,37 @@ fn relative_and_absolute_roots_keep_their_order_and_special_characters() {
     check_config(
         print_config(cwd.path(), &[relative, &second]),
         &[&first, &second],
+        None,
     );
+}
+
+#[test]
+fn explicit_operator_budget_round_trips_including_zero_and_default() {
+    let cwd = tempdir().unwrap();
+    for mib in ["0", "96", "1536", "2048"] {
+        let output = Command::new(SERVER)
+            .current_dir(cwd.path())
+            .args(["--print-config", "--operator-cache-mib", mib])
+            .output()
+            .unwrap();
+        check_config(output, &[cwd.path()], Some(mib));
+    }
+}
+
+#[test]
+fn invalid_operator_budget_cannot_start_or_print_a_config() {
+    for mib in ["-1", "2049", "2.5", "invalid"] {
+        for extra in [None, Some("--print-config")] {
+            let output = Command::new(SERVER)
+                .args(extra)
+                .arg(format!("--operator-cache-mib={mib}"))
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(!output.stderr.is_empty());
+        }
+    }
 }
 
 #[test]

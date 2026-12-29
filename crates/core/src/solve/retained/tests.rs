@@ -154,13 +154,14 @@ fn budget_expiry_cancellation_and_grid_do_not_keep_an_operator() {
 }
 
 #[test]
-#[ignore = "requires Gmsh with OpenCASCADE and HXT, use --release"]
+#[ignore = "requires Gmsh with OpenCASCADE and HXT and several GiB of RAM, use --release"]
 fn retained_step_fields() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for (name, h) in [
         ("bracket/bracket.json", 2.5),
         ("plate-fine.json", 0.45),
         ("plate-fine.json", 0.32),
+        ("bracket/bracket-fine.json", 0.66),
     ] {
         let path = examples.join(name);
         let mut study: Study = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
