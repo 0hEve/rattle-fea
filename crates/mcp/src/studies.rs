@@ -227,11 +227,11 @@ pub fn handle(prefix: &str) -> String {
 }
 
 impl Server {
-    pub fn new(workspace: Workspace) -> Self {
+    pub fn new(workspace: Workspace, operator_cache_mib: Option<u16>) -> Self {
         Self {
             workspace,
             projects: HashMap::new(),
-            jobs: Jobs::default(),
+            jobs: Jobs::new(operator_cache_mib),
         }
     }
 

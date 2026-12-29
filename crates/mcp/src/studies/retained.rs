@@ -1,13 +1,14 @@
 //! Exercise the real dispatcher and worker without requiring an external mesher.
 use super::*;
 
-fn fixture() -> Server {
+fn fixture(operator_cache_mib: Option<u16>) -> Server {
     let study = Study::default();
     let mut model = Model::build(&study, None, &Call::default()).unwrap();
     Arc::get_mut(&mut model.mesh).unwrap().grid = None;
     let snapshot =
         Snapshot::prepare("s".into(), 1, study, Arc::new(model), None, &json!({})).unwrap();
-    let mut server = Server::new(Workspace::new(vec![std::env::current_dir().unwrap()]).unwrap());
+    let workspace = Workspace::new(vec![std::env::current_dir().unwrap()]).unwrap();
+    let mut server = Server::new(workspace, operator_cache_mib);
     server.projects.insert(
         "s".into(),
         Project {
@@ -51,8 +52,33 @@ fn load(server: &mut Server) {
 }
 
 #[test]
+fn operator_budget_only_changes_retention() {
+    let mut reference = None;
+    // The default block with sparse assembly needs more than 1 MiB.
+    for (budget, fits) in [
+        (None, true),
+        (Some(0), false),
+        (Some(1), false),
+        (Some(16), true),
+    ] {
+        let mut s = fixture(budget);
+        let first = run(&mut s, 1, "original", 1000);
+        assert_eq!(first["state"], "succeeded");
+        assert_eq!(retained(&s), fits);
+        load(&mut s);
+        let mut second = run(&mut s, 2, "changed", 1000);
+        assert_eq!(second["state"], "succeeded");
+        assert_eq!(retained(&s), fits);
+        assert_eq!(run(&mut s, 1, "original", 0), first);
+        let summary = &mut second["summary"];
+        summary.as_object_mut().unwrap().remove("solve_seconds");
+        assert_eq!(reference.get_or_insert_with(|| summary.clone()), summary);
+    }
+}
+
+#[test]
 fn edits_and_keyed_retries_keep_the_original_results_and_release_stale_setup() {
-    let mut s = fixture();
+    let mut s = fixture(Some(2048));
     let first = run(&mut s, 1, "original", 1000);
     assert_eq!(first["state"], "succeeded");
     let query = json!({"job_id":first["job_id"],"table":"nodes","face":"x+"});
@@ -103,7 +129,7 @@ fn edits_and_keyed_retries_keep_the_original_results_and_release_stale_setup() {
 
 #[test]
 fn inline_picks_preserve_the_operator_until_a_changed_support_is_committed() {
-    let mut s = fixture();
+    let mut s = fixture(None);
     let first = run(&mut s, 1, "original", 1000);
     let mut edit = json!({"study_id":"s","expected_revision":1,
         "constraints":[{"face":{"normal":[-1,0,0]},"lock":[true,true,true]}],
@@ -134,7 +160,7 @@ fn inline_picks_preserve_the_operator_until_a_changed_support_is_committed() {
 
 #[test]
 fn clearing_the_setup_drops_the_operator_and_preserves_old_jobs() {
-    let mut s = fixture();
+    let mut s = fixture(None);
     let first = run(&mut s, 1, "original", 1000);
     assert!(retained(&s));
     call(
@@ -148,7 +174,7 @@ fn clearing_the_setup_drops_the_operator_and_preserves_old_jobs() {
 
 #[test]
 fn cancelling_an_edit_keeps_the_committed_revision_and_its_setup() {
-    let mut s = fixture();
+    let mut s = fixture(None);
     let first = run(&mut s, 1, "original", 1000);
     let cancelled = Call::default();
     cancelled.cancel_flag().store(true, Ordering::Relaxed);
@@ -163,7 +189,7 @@ fn cancelling_an_edit_keeps_the_committed_revision_and_its_setup() {
 
 #[test]
 fn remesh_while_running_cannot_repopulate_the_slot() {
-    let mut s = fixture();
+    let mut s = fixture(Some(2048));
     let slot = s.jobs.operator_slot().clone();
     let detached = Arc::downgrade(&slot);
     // Hold the worker just before it takes its input, without relying on timing.
@@ -190,7 +216,7 @@ fn remesh_while_running_cannot_repopulate_the_slot() {
 
 #[test]
 fn cancellation_and_shutdown_discard_in_flight_setup() {
-    let mut s = fixture();
+    let mut s = fixture(Some(2048));
     run(&mut s, 1, "initial", 1000);
     load(&mut s);
     assert!(retained(&s));
@@ -233,7 +259,7 @@ fn cancellation_and_shutdown_discard_in_flight_setup() {
 
 #[test]
 fn failure_and_a_different_study_evict_the_last_setup() {
-    let mut s = fixture();
+    let mut s = fixture(Some(2048));
     let first = run(&mut s, 1, "initial", 1000);
     call(
         &mut s,
