@@ -268,6 +268,15 @@ mod tests {
             "--no-outline",
         ]);
         let mut app = Desktop::launch(&ctx, args, done).unwrap();
+        let mut drop = RawInput {
+            dropped_files: vec![DroppedFile {
+                path: Some(dir.path().join("another.step")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut drop);
+        assert!(drop.dropped_files.is_empty());
         assert_eq!(requests(&wait_for_jobs(&ctx, &mut app)), 0);
         assert_eq!(requests(&frame(&ctx, &mut app)), 0);
         let output = frame(&ctx, &mut app);

@@ -572,6 +572,8 @@ impl eframe::App for Desktop {
             input
                 .events
                 .retain(|e| matches!(e, Event::Screenshot { .. }));
+            // File drops bypass the event list and can start a different study.
+            input.dropped_files.clear();
         }
     }
 

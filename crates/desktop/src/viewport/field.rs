@@ -442,21 +442,40 @@ pub(super) fn scale(
         .rect
 }
 
+// The painter spans the whole window, including the space behind the panels.
+// Keep the label in the same clear area we used to frame the model.
+fn callout_rect(area: Rect, at: egui::Pos2, size: egui::Vec2, up: bool) -> Rect {
+    let dx = if at.x + 24.0 + size.x <= area.right() {
+        24.0
+    } else {
+        -24.0 - size.x
+    };
+    let room = 24.0 + size.y / 2.0;
+    let above = (up && at.y - room >= area.top()) || at.y + room > area.bottom();
+    let dy = if above { -room } else { 24.0 - size.y / 2.0 };
+    let min = (at + vec2(dx, dy)).min(area.max - size).max(area.min);
+    Rect::from_min_size(min, size)
+}
+
 /// Mark where the field peaks. A peak behind the surface gets a hollow ring.
-pub(super) fn callout(p: &Painter, at: egui::Pos2, up: bool, hidden: bool, label: &str) {
+pub(super) fn callout(
+    p: &Painter,
+    area: Rect,
+    at: egui::Pos2,
+    up: bool,
+    hidden: bool,
+    label: &str,
+) {
     let c = theme::palette(&p.ctx().style().visuals);
-    let area = p.clip_rect().shrink(6.0);
     let text = p.layout_no_wrap(label.into(), bold(SMALL), c.ink);
     let size = text.size() + vec2(12.0, 5.0);
-    let mut dir = vec2(1.0, if up { -1.0 } else { 1.0 });
-    if at.x + 30.0 + size.x > area.right() {
-        dir.x = -1.0;
-    }
-    if up && at.y - 30.0 - size.y < area.top() {
-        dir.y = 1.0;
-    }
-    let elbow = at + 24.0 * dir;
-    let line = [at + 5.0 * dir.normalized(), elbow];
+    let pill = callout_rect(area.shrink(4.0), at, size, up);
+    let elbow = if at.x < pill.center().x {
+        pill.left_center()
+    } else {
+        pill.right_center()
+    };
+    let line = [at + 5.0 * (elbow - at).normalized(), elbow];
     for (width, color) in [(3.0, c.panel), (1.2, c.ink)] {
         if hidden && width < 2.0 {
             p.extend(egui::Shape::dashed_line(&line, (width, color), 3.0, 2.5));
@@ -470,8 +489,6 @@ pub(super) fn callout(p: &Painter, at: egui::Pos2, up: bool, hidden: bool, label
         if hidden { Color32::TRANSPARENT } else { c.ink },
         theme::stroke(1.6, if hidden { c.ink } else { c.panel }),
     );
-    let x = if dir.x > 0.0 { 0.0 } else { -size.x };
-    let pill = Rect::from_min_size(elbow + vec2(x, -size.y / 2.0), size);
     p.rect(
         pill,
         4.0,
@@ -501,6 +518,28 @@ pub(super) fn number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_labels_clear_the_panels_scale_and_navigation() {
+        let area = Rect::from_min_max(pos2(241., 145.), pos2(1048., 779.));
+        let size = vec2(91., 22.);
+        // The tip of the million-node cantilever sits by the Results panel.
+        let tip = pos2(961., 566.);
+        assert!(callout_rect(area, tip, size, true).right() < tip.x);
+        for at in [
+            area.min,
+            area.right_top(),
+            area.left_bottom(),
+            area.max,
+            tip,
+        ] {
+            for up in [false, true] {
+                let label = callout_rect(area, at, size, up);
+                assert!(area.contains_rect(label));
+                assert!(!label.contains(at));
+            }
+        }
+    }
 
     #[test]
     fn component_order_matches_the_engine() {

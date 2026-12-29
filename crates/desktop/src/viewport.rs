@@ -430,7 +430,7 @@ impl Viewport {
                         .is_some_and(|(_, near, _)| near < distance - depth_slack);
                 if rect.contains(at) {
                     let label = format!("{name} {} {}", number(value), plot.field.unit());
-                    field::callout(&painter, at, name == "Max", hidden, &label);
+                    field::callout(&painter, area, at, name == "Max", hidden, &label);
                 }
             };
             if plot.varies() {

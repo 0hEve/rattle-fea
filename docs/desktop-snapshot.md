@@ -26,7 +26,7 @@ in mm. `--no-outline` hides the undeformed reference. `--theme light` or
 options only change the initial view. The PNG includes the actual Glow surface,
 color scale, browser and Results panel with the convergence plot. eframe reads the app
 frame at the display's pixel density. Other windows and the OS desktop stay
-outside the image. Snapshot mode ignores pointer and keyboard input.
+outside the image. Snapshot mode ignores pointer input, keyboard input and file drops.
 
 Choose a new `.png` name in an existing writable directory. Relative output
 paths use the working directory. The app stages the PNG beside the destination
