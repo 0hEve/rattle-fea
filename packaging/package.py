@@ -350,7 +350,33 @@ def smoke_mcp(server, examples):
     check_bar("Packaged MCP bar.json", job["summary"], opened["solver"]["relative_tolerance"])
 
 
-def smoke_test(folder, platform, check_cad, check_scale):
+def check_standalone(cli, solver, study, reference):
+    """Run the extracted Rattle compiler output on a deck from the extracted CLI."""
+    # A million-node deck is too large to buffer in a Python bytes object.
+    with tempfile.TemporaryFile() as deck:
+        subprocess.run([cli, "deck", study], cwd=cli.parent, stdout=deck, check=True, timeout=120)
+        deck.seek(0)
+        output = subprocess.check_output(
+            [solver, "--stdin", "--summary"], cwd=cli.parent, stdin=deck, timeout=600
+        )
+    report = json.loads(output)
+    result, expected = report["summary"], reference["summary"]
+    if not (
+        all(report["mesh"][k] == reference["mesh"][k] for k in ("nodes", "elements"))
+        and 0 <= result["relative_residual"] <= reference["solver"]["relative_tolerance"]
+        and math.dist(result["applied_n"], expected["applied_n"]) < 1e-6
+        and math.dist(result["reaction_n"], expected["reaction_n"]) < 1e-3
+        and math.hypot(*result["imbalance_n"]) < 1e-3
+        and all(
+            math.isclose(result[k], expected[k], rel_tol=1e-6)
+            for k in ("max_displacement_mm", "max_von_mises_mpa", "strain_energy_n_mm")
+        )
+    ):
+        raise SystemExit(f"Standalone Rattle disagrees with the CLI on {study}: {report}")
+    print(f"Packaged Rattle matched the CLI on {study} ({report['mesh']['nodes']:,} nodes).")
+
+
+def smoke_test(folder, platform, check_cad, check_scale, solver=None):
     suffix = ".exe" if platform == "windows-x64" else ""
     desktop = folder / ("rattle-desktop" + suffix)
     if platform == "macos-arm64":
@@ -367,8 +393,12 @@ def smoke_test(folder, platform, check_cad, check_scale):
     cli = folder / ("rattle" + suffix)
 
     def solve(study):
-        command = [cli, "solve", "examples/" + study]
-        return json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+        path = "examples/" + study
+        command = [cli, "solve", path]
+        report = json.loads(subprocess.check_output(command, cwd=folder, timeout=120))
+        if solver:
+            check_standalone(cli, folder / solver, path, report)
+        return report
 
     studies = ["bar.json"]
     if check_cad:
@@ -418,7 +448,7 @@ def main():
         solver = stage_rattle(folder, platform) if args.with_rattle else None
         package = archive(folder, platform)
         extracted = verify(package, folder, platform)
-        smoke_test(extracted, platform, args.check_cad, args.check_scale)
+        smoke_test(extracted, platform, args.check_cad, args.check_scale, solver)
         if solver:
             # Reuse the numerical and invalid-mesh checks on the actual extracted binary.
             checks = runpy.run_path(str(FOUNDATION))

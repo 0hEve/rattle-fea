@@ -232,6 +232,11 @@ Before uploading, the packager extracts the archive and runs each program.
   parameters, then solves the bar over stdio and checks the final trace sample.
 - With `--with-rattle`, the extracted solver must pass the built-in axial bar
   and [mixed-load mesh and invalid input checks](rattle-foundation.md#build-and-test).
+  For each CLI study above, the packager also prepares a temporary deck and
+  runs the extracted `rattle-native --stdin --summary`. It checks mesh counts,
+  convergence, force balance, peak displacement, peak von Mises stress and
+  strain energy against the CLI. This compares two implementations on the
+  same problem. Mesh convergence needs a separate check.
 
 Each bar must meet its residual target and reproduce 0.005 mm extension,
 10 MPa peak von Mises stress and a −1,000 N X reaction within the
