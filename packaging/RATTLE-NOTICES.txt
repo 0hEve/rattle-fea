@@ -8,6 +8,9 @@ that executable. The compiler is not included.
 macOS arm64 uses Rattle MPE
 https://github.com/punnerud/rattle-mpe/tree/rattle-native-aarch64-macos-2026-12-23c
 
+The macOS LLVM runtime and library sources come from
+https://github.com/punnerud/rattle-mpe/tree/bd47722632181c559a14b83027a2ad6f332b5c89/rattle
+
 Linux and Windows x64 use Rattle Foundation
 https://github.com/rattle-foundation/rattle/tree/v0.1.0-preview.3
 

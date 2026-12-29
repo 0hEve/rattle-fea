@@ -160,6 +160,10 @@ tools/rattle/rattle-mac crates/core/src/main.rt -o target/rattle-native
 ./target/release/rattle deck examples/bar.json | ./target/rattle-native --stdin --summary
 ```
 
+For larger decks, use the [optimized standalone build](rattle-toolchain.md#optimized-standalone-build)
+by adding `--release` before `crates/core/src/main.rt`. The deck format and
+solver options stay the same.
+
 Use `--stdin --summary` for one compact JSON line on stdout. The standalone
 solver validates the same deck, solves it and recovers all fields, then skips
 formatting the individual node and element records. This flag takes no file

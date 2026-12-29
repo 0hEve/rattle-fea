@@ -159,12 +159,16 @@ The extra binary runs the serial [Rattle solver](../crates/core/src/main.rt).
 It takes a prepared Tet4 mesh through `--stdin`. Use `rattle solve` for
 large studies such as `examples/axial-1m.json` and the fine CAD examples.
 
-Use trusted source and inputs only. Both preview compilers use `--unproved`
-and provide no formal proof. The build downloads and verifies the pinned
+Use trusted source and inputs only. Neither preview build provides a
+formal proof. The build downloads and verifies the pinned
 toolchain for your platform. The archive excludes the compiler.
 
-- [Rattle MPE](rattle-toolchain.md) requires Apple Silicon, macOS 13 or later
-  and Xcode Command Line Tools.
+- On Apple Silicon, the packager uses [Rattle MPE's optimized build](rattle-toolchain.md#optimized-standalone-build)
+  with Apple Clang at `-O3`. It requires macOS 13 or later and Xcode Command
+  Line Tools. Before packaging offline, run `tools/rattle/rattle-mac --release --setup`
+  once online to cache the compiler, libraries and LLVM helper sources.
+  A build or numerical check failure stops packaging. For a local baseline
+  comparison, run `tools/rattle/rattle-mac crates/core/src/main.rt -o target/rattle-baseline`.
 - [Rattle Foundation](rattle-foundation.md) requires Python 3.12 or newer
   to build. Use x64 Windows 10, 11 or Server 2022 and later, or x86-64 Linux
   with AVX2.

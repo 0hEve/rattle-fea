@@ -174,7 +174,7 @@ def stage(release, folder, platform, version):
 def stage_rattle(folder, platform):
     solver = folder / ("rattle-native.exe" if platform == "windows-x64" else "rattle-native")
     if platform == "macos-arm64":
-        run("tools/rattle/rattle-mac", "crates/core/src/main.rt", "-o", solver)
+        run("tools/rattle/rattle-mac", "--release", "crates/core/src/main.rt", "-o", solver)
     else:
         run(sys.executable, "-I", FOUNDATION, "-o", solver)
     shutil.copy(HERE / "RATTLE-NOTICES.txt", folder)
